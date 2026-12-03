@@ -29,7 +29,7 @@ printf '#!/bin/sh\necho "gpasswd $*" >> "$CALLS"\n' > "$T/bin/gpasswd"
 # shellcheck disable=SC2016
 printf '#!/bin/sh\necho "groupdel $*" >> "$CALLS"\nsed -i "/^s10-trabalho:/d" "$GROUPS_DB"\n' > "$T/bin/groupdel"
 # shellcheck disable=SC2016
-printf '#!/bin/sh\necho "systemctl $*" >> "$CALLS"\ncase "$1" in is-active) [ -n "${FAKE_ACTIVE:-}" ] ;; is-enabled) exit 1 ;; show) echo "Wed 2026-11-25 10:00:00 -03" ;; esac\n' > "$T/bin/systemctl"
+printf '#!/bin/sh\necho "systemctl $*" >> "$CALLS"\ncase "$1" in is-active) [ -n "${FAKE_ACTIVE:-}" ] ;; is-enabled) exit 1 ;; show) case "$*" in *RuntimeMaxUSec*) echo "${FAKE_RUNTIMEMAX:-8h}" ;; *) echo "Wed 2026-11-25 10:00:00 -03" ;; esac ;; esac\n' > "$T/bin/systemctl"
 # fake visudo: refuses a file without NOPASSWD (stands for "invalid")
 # shellcheck disable=SC2016
 printf '#!/bin/sh\necho "visudo $*" >> "$CALLS"\ngrep -q NOPASSWD "$2"\n' > "$T/bin/visudo"
@@ -68,8 +68,29 @@ ok "sudoers refused by visudo: not installed, exit 1" "[ $rc -ne 0 ] && [ ! -e '
 inst
 inst --check; rc=$?
 ok "check passes after install" "[ $rc -eq 0 ] && grep -q 'clubpetro fora do grupo cerberus-s10' '$T/out' && grep -q 'janela fechada' '$T/out'"
+# --sempre: permanent mode
+inst --sempre; rc=$?
+ok "sempre: drop-in without the 8 h limit, restart on failure, no hard Requires" "[ $rc -eq 0 ] && cmp -s '$A/s10-trabalho-adb-sempre.conf' '$R/etc/systemd/system/s10-trabalho-adb.service.d/10-sempre.conf' && grep -qx 'RuntimeMaxSec=infinity' '$A/s10-trabalho-adb-sempre.conf' && grep -qx 'Restart=on-failure' '$A/s10-trabalho-adb-sempre.conf' && grep -qx 'Requires=' '$A/s10-trabalho-adb-sempre.conf' && grep -qx 'Wants=cerberus-s10.service' '$A/s10-trabalho-adb-sempre.conf'"
+ok "sempre: boot link via add-wants, daemon-reload before it, restart to apply" "grep -qx 'systemctl add-wants multi-user.target s10-trabalho-adb.service' '$CALLS' && grep -qx 'systemctl restart s10-trabalho-adb.service' '$CALLS' && [ \"\$(grep -n -m1 daemon-reload '$CALLS' | cut -d: -f1)\" -lt \"\$(grep -n add-wants '$CALLS' | cut -d: -f1)\" ]"
+ok "sempre: profile.d installed" "cmp -s '$A/s10-trabalho-profile.sh' '$R/etc/profile.d/s10-trabalho-adb.sh'"
+ok "sempre: group membership and sudoers untouched" "! grep -q 'usermod\|gpasswd' '$CALLS'"
+inst --check; rc=$?
+ok "check in sempre mode fails without the boot link (fake systemctl made no link)" "[ $rc -ne 0 ] && grep -q 'modo SEMPRE' '$T/out' && grep -q 'FALTA:  não sobe no boot' '$T/out'"
+mkdir -p "$R/etc/systemd/system/multi-user.target.wants"; ln -sf /x "$R/etc/systemd/system/multi-user.target.wants/s10-trabalho-adb.service"
+FAKE_ACTIVE=1 inst --check; rc=$?
+ok "check in sempre mode passes with link and active unit" "[ $rc -eq 0 ] && grep -q 'sobe no boot' '$T/out' && grep -q 'intermediário ativo' '$T/out'"
+inst --sempre; rc=$?
+ok "sempre is idempotent" "[ $rc -eq 0 ]"
+inst --sempre-undo; rc=$?
+ok "sempre-undo removes drop-in, boot link and profile.d, stops the unit, keeps the base install" "[ $rc -eq 0 ] && [ ! -e '$R/etc/systemd/system/s10-trabalho-adb.service.d' ] && [ ! -L '$R/etc/systemd/system/multi-user.target.wants/s10-trabalho-adb.service' ] && [ ! -e '$R/etc/profile.d/s10-trabalho-adb.sh' ] && grep -q 'systemctl stop s10-trabalho-adb.service' '$CALLS' && [ -e '$R/usr/local/sbin/s10-trabalho-adb' ]"
+inst --check; rc=$?
+ok "check back in window mode passes" "[ $rc -eq 0 ] && grep -q 'modo JANELA' '$T/out'"
 inst --undo; rc=$?
 ok "undo removes files, sudoers and the group" "[ $rc -eq 0 ] && [ ! -e '$R/usr/local/sbin/s10-trabalho-adb' ] && [ ! -e '$R/etc/sudoers.d/s10-trabalho' ] && grep -qx 'groupdel s10-trabalho' '$CALLS' && grep -q 'systemctl stop s10-trabalho-adb.service' '$CALLS'"
+
+ok "sempre before the base install is refused" "! bash '$A/user-step-s10-trabalho.sh' --sempre > '$T/out' 2>&1 && grep -q 'instale antes' '$T/out'"
+inst; inst --sempre; inst --undo
+ok "full undo also removes the sempre files" "[ ! -e '$R/etc/profile.d/s10-trabalho-adb.sh' ] && [ ! -e '$R/etc/systemd/system/s10-trabalho-adb.service.d' ]"
 
 # s10-trabalho (window control)
 # shellcheck disable=SC2016
@@ -83,6 +104,10 @@ FAKE_ACTIVE=1 win status
 ok "status open shows since when" "grep -q 'ABERTO desde Wed 2026-11-25' '$T/out'"
 win status
 ok "status closed" "grep -q 'fechado' '$T/out'"
+FAKE_ACTIVE=1 FAKE_RUNTIMEMAX=infinity win status
+ok "status in sempre mode says SEMPRE" "grep -q 'SEMPRE ligado' '$T/out'"
+FAKE_RUNTIMEMAX=infinity win status
+ok "status in sempre mode, stopped" "grep -q 'SEMPRE (modo permanente), mas parado' '$T/out'"
 win log 5
 ok "log reads the journal of the unit" "grep -q -- '-u s10-trabalho-adb.service -n 5' '$CALLS'"
 
@@ -101,5 +126,22 @@ ok "s10-run runs the command with the broker socket" "[ $rc -eq 0 ] && grep -qx 
 sh "$A/s10-run" > /dev/null 2>&1; rc=$?
 ok "s10-run without a command: usage" "[ $rc -eq 2 ]"
 ok "unit: unix sockets only, no restart, 8 h window, not WantedBy" "grep -qx 'RestrictAddressFamilies=AF_UNIX' '$A/s10-trabalho-adb.service' && grep -qx 'IPAddressDeny=any' '$A/s10-trabalho-adb.service' && grep -qx 'RuntimeMaxSec=8h' '$A/s10-trabalho-adb.service' && grep -qx 'Restart=no' '$A/s10-trabalho-adb.service' && ! grep -q WantedBy '$A/s10-trabalho-adb.service'"
+
+# /etc/profile.d snippet: only for the work group, opt-outs, precedence left to adb (ANDROID_ADB_SERVER_PORT untouched)
+# shellcheck disable=SC2016
+printf '#!/bin/sh\n[ "$1" = -Gn ] && echo "${FAKE_GROUPS:-users}"\n' > "$T/bin/id"; chmod +x "$T/bin/id"
+mkdir -p "$T/home"
+# shellcheck disable=SC2016  # the inner script is single-quoted on purpose
+prof() { env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" "$@" sh -c '. "$1"; echo "SOCK=${ADB_SERVER_SOCKET:-unset} PORT=${ANDROID_ADB_SERVER_PORT:-unset}"' sh "$A/s10-trabalho-profile.sh"; }
+ok "profile.d: member gets the broker socket, even before it exists" "[ \"\$(prof FAKE_GROUPS='clubpetro s10-trabalho')\" = 'SOCK=localfilesystem:/run/s10-trabalho/adb.sock PORT=unset' ]"
+ok "profile.d: non-member gets nothing" "[ \"\$(prof FAKE_GROUPS='claude cerberus-s10')\" = 'SOCK=unset PORT=unset' ]"
+ok "profile.d: group name must match exactly" "[ \"\$(prof FAKE_GROUPS='s10-trabalho-x xs10-trabalho')\" = 'SOCK=unset PORT=unset' ]"
+ok "profile.d: S10_TRABALHO_OFF opts out" "[ \"\$(prof FAKE_GROUPS=s10-trabalho S10_TRABALHO_OFF=1)\" = 'SOCK=unset PORT=unset' ]"
+mkdir -p "$T/home/.config"; : > "$T/home/.config/s10-trabalho.off"
+ok "profile.d: ~/.config/s10-trabalho.off opts out" "[ \"\$(prof FAKE_GROUPS=s10-trabalho)\" = 'SOCK=unset PORT=unset' ]"
+rm -f "$T/home/.config/s10-trabalho.off"
+ok "profile.d: leaves the account's own ANDROID_ADB_SERVER_PORT alone" "[ \"\$(prof FAKE_GROUPS=s10-trabalho ANDROID_ADB_SERVER_PORT=5038)\" = 'SOCK=localfilesystem:/run/s10-trabalho/adb.sock PORT=5038' ]"
+ok "profile.d: a socket already set is kept" "[ \"\$(prof FAKE_GROUPS=s10-trabalho ADB_SERVER_SOCKET=localfilesystem:/x)\" = 'SOCK=localfilesystem:/x PORT=unset' ]"
+ok "profile.d: no output, also under dash-style sh -e" "[ -z \"\$(env -i PATH='$T/bin:/usr/bin:/bin' HOME='$T/home' FAKE_GROUPS=s10-trabalho sh -e -c '. \"\$1\"' sh '$A/s10-trabalho-profile.sh')\" ]"
 echo "--- $n checks, $fail failed"
 [ "$fail" -eq 0 ]

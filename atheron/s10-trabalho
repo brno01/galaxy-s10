@@ -1,7 +1,7 @@
 #!/bin/bash
 # Window of the work account's access to the S10 (broker s10-trabalho-adb). For the personal account (claude) and
 # the owner; the work account itself cannot open the window.
-#   s10-trabalho liga        open (closes by itself after 8 h; `liga` again restarts the 8 h)
+#   s10-trabalho liga        open (closes by itself after 8 h; `liga` again restarts the 8 h; in "sempre" mode: no limit)
 #   s10-trabalho desliga     close now
 #   s10-trabalho status      open or closed, and until when
 #   s10-trabalho log [N]     the broker's last N decisions (OK / RECUSADO), default 40
@@ -12,7 +12,15 @@ SUDO=${S10_SUDO:-sudo}
 JOURNALCTL=${S10_JOURNALCTL:-journalctl}
 
 status() {
-    if "$SYSTEMCTL" is-active --quiet "$UNIT"; then
+    local limit
+    limit=$("$SYSTEMCTL" show -p RuntimeMaxUSec --value "$UNIT" 2>/dev/null || true)
+    if [ "$limit" = infinity ]; then   # modo sempre: drop-in without the 8 h limit
+        if "$SYSTEMCTL" is-active --quiet "$UNIT"; then
+            echo "S10 para o trabalho: SEMPRE ligado (desde $("$SYSTEMCTL" show -p ActiveEnterTimestamp --value "$UNIT"); sobe no boot; desliga fecha até o próximo boot ou liga)"
+        else
+            echo "S10 para o trabalho: SEMPRE (modo permanente), mas parado agora: s10-trabalho liga"
+        fi
+    elif "$SYSTEMCTL" is-active --quiet "$UNIT"; then
         local since
         since=$("$SYSTEMCTL" show -p ActiveEnterTimestamp --value "$UNIT")
         echo "S10 para o trabalho: ABERTO desde $since (fecha sozinho 8 h depois; s10-trabalho desliga fecha já)"

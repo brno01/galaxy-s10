@@ -45,6 +45,44 @@ ALLOWED = [
     "abb_exec:settings\0get\0enable_adb_incremental_install_default", "abb_exec:package\0install\0-r\0-S\0003000",
     "sync:", "jdwp:4321", "track-jdwp", "track-app", "framebuffer:", "tcp:43000", "localabstract:scrcpy",
 ]
+# Exact adb command lines of flutter_tools (packages/flutter_tools/lib/src/android/android_device.dart, master, checked
+# 03/12/2026), as the adb 1.0.41 client turns them into server requests. `flutter devices|run|install|attach|logs`.
+# Host ports of `forward tcp:0 ...` are picked by the adb server (kernel ephemeral range 32768-60999), so the later
+# `forward --remove tcp:<port>` always lands in the broker's 30000-65535 killforward window.
+FLUTTER = [
+    "host:version",                                                          # adb version / start-server
+    "host:devices-l",                                                        # adb devices -l
+    "host:transport:SER123", "host:tport:serial:SER123",                     # every `adb -s SER ...`
+    "shell:getprop ro.hardware", "shell:getprop ro.build.characteristics", "shell:getprop ro.product.cpu.abi",
+    "shell:getprop ro.product.cpu.abilist", "shell:getprop ro.build.version.release", "shell:getprop ro.build.version.sdk",
+    "shell,v2,raw:getprop",                                                  # adb shell getprop (no key)
+    "exec:cmd package 'install' '-t' '-r' '-S' '31457280'",                  # adb install -t -r app.apk (streaming)
+    "exec:cmd package 'install' '-t' '-r' '--user' '10' '-S' '31457280'",
+    "abb_exec:package\0install\0-t\0-r\0-S\0031457280",
+    "exec:cmd package 'uninstall' 'com.example.app'", "exec:cmd package 'uninstall' '--user' '10' 'com.example.app'",
+    "shell:pm list packages com.example.app", "shell:pm list packages --user 10 com.example.app",
+    "shell:cat /data/local/tmp/sky.com.example.app.sha1",
+    "shell:echo -n 0a1b2c3d4e5f > /data/local/tmp/sky.com.example.app.sha1",
+    "shell:am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x20000000 "
+    "--ez trace-startup true --es route /home com.example.app/.MainActivity",
+    "shell:am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x20000000 --user 10 "
+    "com.example.app/.MainActivity",
+    "shell:am force-stop com.example.app", "shell:am force-stop --user 10 com.example.app",
+    "shell:dumpsys meminfo com.example.app -d",
+    "shell:logcat -v time", "shell:logcat -v time -T 0", "shell:logcat -v time -T '12-03 10:11:12.345'",
+    "shell,raw:logcat -v time -s flutter", "shell:logcat -v time -t 1",       # adb shell -x logcat ...
+    "shell:screencap -p /data/local/tmp/flutter_screenshot.png", "sync:",    # + adb pull of that file
+    "shell:rm /data/local/tmp/flutter_screenshot.png",
+    "host:list-forward", "host-serial:SER123:list-forward",                  # adb forward --list
+    "host-serial:SER123:forward:tcp:0;tcp:43257",                            # Dart VM service
+    "host-serial:SER123:killforward:tcp:41234",                              # adb forward --remove (ephemeral port)
+]
+# what Flutter can ask that stays refused on purpose
+FLUTTER_REFUSED = [
+    "shell:logcat -c",                                                       # `flutter logs --clear`: wipes the shared log
+    "reverse:forward:tcp:8081;tcp:8081",                                     # `adb reverse` (web/React-like tooling)
+    "host-serial:SER123:killforward:tcp:1234",                               # a port outside the ephemeral window
+]
 ATTACKS = [
     "host:kill", "host:connect:192.0.2.1:5555", "host-serial:SER:connect:192.0.2.1:22", "host:disconnect:",
     "host:pair:123456:192.0.2.1:37000", "host:mdns:services", "host:reconnect", "host-serial:SER:killforward-all",
@@ -92,6 +130,20 @@ class Policy(unittest.TestCase):
         for req in ALLOWED:
             ok, why, _ = m.decide(req, CFG)
             self.assertTrue(ok, "%r was refused: %s" % (req, why))
+
+    def test_flutter_commands_allowed(self):
+        for req in FLUTTER:
+            ok, why, _ = m.decide(req, CFG)
+            self.assertTrue(ok, "flutter %r was refused: %s" % (req, why))
+
+    def test_flutter_refusals_are_deliberate(self):
+        for req in FLUTTER_REFUSED:
+            self.assertFalse(m.decide(req, CFG)[0], req)
+
+    def test_flutter_forward_host_port_is_in_the_killforward_window(self):
+        with open("/proc/sys/net/ipv4/ip_local_port_range") as f:
+            lo, hi = map(int, f.read().split())
+        self.assertTrue(lo >= 30000 and hi <= 65535, "kernel ephemeral range %d-%d not covered by killforward" % (lo, hi))
 
     def test_attacks_refused(self):
         for req in ATTACKS:
@@ -404,6 +456,15 @@ class Proxy(unittest.TestCase):
         self.assertIn("SER123", r.stdout)
         r = subprocess.run(["adb", "connect", "192.0.2.1:5555"], env=env, capture_output=True, text=True, timeout=10)
         self.assertIn("recusado", r.stdout + r.stderr)
+
+    @unittest.skipUnless(shutil.which("adb"), "adb not installed")
+    def test_adb_socket_wins_over_port_and_address(self):
+        # the work account may export ANDROID_ADB_SERVER_PORT/ADDRESS from its own profile: the client must still use
+        # the broker (port 1 is unbindable, so a client that ignored the socket could not even start a server there)
+        env = dict(os.environ, ADB_SERVER_SOCKET="localfilesystem:" + self.listen, ANDROID_ADB_SERVER_PORT="1",
+                   ANDROID_ADB_SERVER_ADDRESS="tcp:192.0.2.1")
+        r = subprocess.run(["adb", "devices"], env=env, capture_output=True, text=True, timeout=15)
+        self.assertIn("SER123", r.stdout)
 
 
 if __name__ == "__main__":
