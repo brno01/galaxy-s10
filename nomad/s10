@@ -405,11 +405,12 @@ setup_vnc() {
     dir=$(dirname "$VNC_PASS_FILE")
     ( umask 077; mkdir -p "$dir" )
     tmp=$(umask 077; mktemp "$dir/.vnc-password.XXXXXX") || die "não consegui criar o arquivo temporário em $dir"
-    # o ssh de manutenção (root no atheron) só lê o arquivo; a senha nunca passa por argv/echo
+    # o ssh de manutenção (root no atheron) só lê o arquivo do credstore (F3: o caminho antigo vira link e depois some);
+    # a senha nunca passa por argv/echo
     if ! timeout $((CT + 5)) ssh ${KEY_ARGS[@]+"${KEY_ARGS[@]}"} -o BatchMode=yes -o ConnectTimeout="$CT" -o ClearAllForwardings=yes \
-        "$ADMIN_HOST" "cat /etc/cerberus-s10/vnc-password" > "$tmp" 2>/dev/null || [ ! -s "$tmp" ]; then
+        "$ADMIN_HOST" "cat /etc/credstore/atheron-s10.vnc-password" > "$tmp" 2>/dev/null || [ ! -s "$tmp" ]; then
         rm -f "$tmp"
-        die "não consegui ler a senha em $ADMIN_HOST (/etc/cerberus-s10/vnc-password). Rode o instalador no atheron e confira o SSH de manutenção."
+        die "não consegui ler a senha em $ADMIN_HOST (/etc/credstore/atheron-s10.vnc-password). Rode o instalador no atheron (se a senha ainda estava só no caminho antigo, passe-a antes para o credstore com o reorg F3) e confira o SSH de manutenção."
     fi
     chmod 600 "$tmp"
     mv -f "$tmp" "$VNC_PASS_FILE"

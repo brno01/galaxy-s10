@@ -33,7 +33,7 @@ Esperado depois, sem tocar no aparelho: em até 1 ou 2 ciclos do guardião (30 s
 
 - Depois de cada drill, os 3 caminhos voltam ✓ em `s10 status` dentro do tempo máximo.
 - O log tem **uma** linha `REPAIR ...` por reparo e **uma** linha `path X: down` / `path X: up` por transição, nunca uma por ciclo.
-- `journalctl -u cerberus-s10 | grep -c "$(cat /etc/cerberus-s10/vnc-access-key)"` retorna 0 (como root); `ps aux | grep -c "$(cat /etc/cerberus-s10/vnc-access-key)"` no atheron também 0.
+- `journalctl -u cerberus-s10 | grep -c "$(cat /etc/credstore/atheron-s10.vnc-access-key)"` retorna 0 (como root); `ps aux | grep -c "$(cat /etc/credstore/atheron-s10.vnc-access-key)"` no atheron também 0.
 - `ss -ltn 'sport = :5037'` continua vazio (o adb usa só o socket unix).
 - Caminho 2 (`s10 --sem-fio`) e 3 (`s10 --vnc`) abrem uma sessão de verdade, com toque: clique e arraste.
 

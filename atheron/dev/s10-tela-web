@@ -4,6 +4,8 @@
 #            protected) + websockify serving noVNC on 127.0.0.1:$S10_WEB_PORT (HTTP and the VNC websocket, one port)
 #   start | stop | restart | status    the systemd --user unit s10-tela-web.service
 #   url      the address to open (password in the #fragment: browsers never send it to the server, so no log has it)
+# The password comes from this account's own copy (~/.config/s10/vnc-password, 0600), written by root's `user-step-s10.sh --dev-user`
+# from the credstore (/etc/credstore/atheron-s10.vnc-password, root-only): this script never reads the credstore itself.
 # Installed by atheron/dev/install-dev.sh. Needs the cerberus-s10 group (user-step-s10.sh --dev-user <user>).
 set -euo pipefail
 

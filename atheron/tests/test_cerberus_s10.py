@@ -1421,10 +1421,22 @@ class ProbesIO(unittest.TestCase):
         c = m.guard_config(dict(TEST_ENV))
         self.assertEqual((c["tailnet_ip"], c["ssh_port"], c["vnc_port"], c["vnc_iface"]),
                          ("100.64.0.10", 8022, 5900, "lo"))
-        self.assertEqual(c["key_file"], "/etc/cerberus-s10/vnc-access-key")
-        c = m.guard_config({"CREDENTIALS_DIRECTORY": "/run/credentials/x", "S10_REPAIR": "0"})
-        self.assertEqual(c["key_file"], "/run/credentials/x/vnc-access-key")
-        self.assertFalse(c["repair"])
+        # nothing in the credentials dir and no credstore file on the test host: fails closed on the credstore path
+        self.assertEqual(c["key_file"], "/etc/credstore/atheron-s10.vnc-access-key")
+        self.assertEqual(c["pass_file"], "/etc/credstore/atheron-s10.vnc-password")
+        self.assertFalse(m.guard_config({"CREDENTIALS_DIRECTORY": "/run/credentials/x", "S10_REPAIR": "0"})["repair"])
+
+    def test_config_prefers_the_credentials_directory(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("vnc-access-key", "vnc-password"):
+                open(os.path.join(d, name), "w").close()
+            c = m.guard_config({"CREDENTIALS_DIRECTORY": d})
+        self.assertEqual(c["key_file"], os.path.join(d, "vnc-access-key"))
+        self.assertEqual(c["pass_file"], os.path.join(d, "vnc-password"))
+
+    def test_explicit_file_override_still_wins(self):
+        c = m.guard_config({"S10_VNC_KEY_FILE": "/x/k", "S10_VNC_PASSWORD_FILE": "/x/p"})
+        self.assertEqual((c["key_file"], c["pass_file"]), ("/x/k", "/x/p"))
 
     def test_site_values_have_no_real_default(self):
         c = m.guard_config({})
@@ -1475,6 +1487,78 @@ class DialogSsidQuotedTest(unittest.TestCase):
     def test_source_uses_quote_strip(self):
         src = open(os.path.join(HERE, "..", "cerberus-s10")).read()
         self.assertIn("ln.strip().strip('\"')", src)
+
+
+class CredentialPath(unittest.TestCase):
+    """Where a VNC secret is read from: $CREDENTIALS_DIRECTORY/<id>, then /etc/credstore/atheron-s10.<id>. Nothing else."""
+    ID = "vnc-password"
+    NAME = "atheron-s10.vnc-password"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.cred = os.path.join(self._tmp.name, "cred")
+        self.store = os.path.join(self._tmp.name, "store")
+        self.old = os.path.join(self._tmp.name, "old")
+        for d in (self.cred, self.store, self.old):
+            os.mkdir(d)
+
+    def touch(self, *parts):
+        with open(os.path.join(*parts), "w") as f:
+            f.write("x\n")
+
+    def path(self, env=None):
+        return m.credential_path(self.ID, env if env is not None else {"CREDENTIALS_DIRECTORY": self.cred}, self.store)
+
+    def test_only_the_credential(self):
+        self.touch(self.cred, self.ID)
+        self.assertEqual(self.path(), os.path.join(self.cred, self.ID))
+
+    def test_only_the_credstore(self):
+        self.touch(self.store, self.NAME)
+        self.assertEqual(self.path(), os.path.join(self.store, self.NAME))
+
+    def test_credstore_without_credentials_directory(self):
+        self.touch(self.store, self.NAME)
+        self.assertEqual(self.path({}), os.path.join(self.store, self.NAME))
+
+    def test_credential_wins_over_credstore(self):
+        self.touch(self.cred, self.ID)
+        self.touch(self.store, self.NAME)
+        self.assertEqual(self.path(), os.path.join(self.cred, self.ID))
+
+    def test_neither_fails_closed_on_the_credstore_path(self):
+        p = self.path()
+        self.assertEqual(p, os.path.join(self.store, self.NAME))
+        self.assertIsNone(m.read_password(p))
+
+    def test_broken_link_fails_closed(self):
+        os.symlink(os.path.join(self.old, "gone"), os.path.join(self.store, self.NAME))
+        self.assertIsNone(m.read_password(self.path()))
+
+    def test_broken_credential_link_falls_to_the_credstore(self):
+        os.symlink(os.path.join(self.old, "gone"), os.path.join(self.cred, self.ID))
+        self.touch(self.store, self.NAME)
+        self.assertEqual(self.path(), os.path.join(self.store, self.NAME))
+
+    def test_the_old_directory_is_not_a_fallback(self):
+        self.touch(self.old, self.ID)
+        self.assertEqual(self.path({}), os.path.join(self.store, self.NAME))
+        self.assertIsNone(m.read_password(self.path({})))
+
+    def test_both_secrets_have_literal_credstore_names(self):
+        self.assertEqual(m.CREDSTORE_NAMES, {"vnc-access-key": "atheron-s10.vnc-access-key",
+                                             "vnc-password": "atheron-s10.vnc-password"})
+
+    def test_unknown_credential_id_is_refused(self):
+        with self.assertRaises(KeyError):
+            m.credential_path("other", {}, self.store)
+
+    def test_the_missing_password_message_names_only_the_secret(self):
+        acts = m.plan_repairs({"ports": {}, "vnc_key": "k" * 8, "vnc_password": None}, m.guard_config(dict(TEST_ENV)))
+        why = [a["why"] for a in acts if a["id"] == "vnc_nopass"][0]
+        self.assertIn("vnc-password", why)
+        self.assertNotIn("/etc/", why)
 
 
 if __name__ == "__main__":
