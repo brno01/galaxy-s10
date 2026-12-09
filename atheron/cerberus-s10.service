@@ -26,9 +26,10 @@ Environment=S10_INTERVAL=30
 # optional overrides: S10_SERIAL, S10_TEMP_MAX, S10_FULL_HOURS, S10_ADB, S10_INTERVAL, S10_TAILNET_IP,
 # S10_TS_PROBE (ping|off), S10_HOME_SSID, S10_SSH_PORT, S10_VNC_PORT, S10_VNC_IFACE, S10_REPAIR=0 (observe only), S10_COOLDOWN
 EnvironmentFile=-/etc/default/cerberus-s10
-# droidVNC-NG access key: root-only file, exposed to the service (non-root) as $CREDENTIALS_DIRECTORY/vnc-access-key
-LoadCredential=vnc-access-key:/etc/cerberus-s10/vnc-access-key
-LoadCredential=vnc-password:/etc/cerberus-s10/vnc-password
+# droidVNC-NG access key and VNC password: root-only files in the credstore (F3), read by the service manager (as root) and
+# exposed to the service (non-root) as $CREDENTIALS_DIRECTORY/vnc-access-key and /vnc-password
+LoadCredential=vnc-access-key:/etc/credstore/atheron-s10.vnc-access-key
+LoadCredential=vnc-password:/etc/credstore/atheron-s10.vnc-password
 StateDirectory=cerberus-s10
 StateDirectoryMode=0700
 RuntimeDirectory=cerberus-s10

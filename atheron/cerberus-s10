@@ -503,6 +503,23 @@ def read_password(path):
     return read_secret(path, PASS_RE)
 
 
+CREDSTORE_DIR = "/etc/credstore"
+# literal names: the cerberus reorg (F3) checks that this installed file mentions them before it repoints the unit
+CREDSTORE_NAMES = {"vnc-access-key": "atheron-s10.vnc-access-key", "vnc-password": "atheron-s10.vnc-password"}
+
+
+def credential_path(cred_id, env, credstore=CREDSTORE_DIR):
+    """Where the secret `cred_id` lives: $CREDENTIALS_DIRECTORY/<id> (what the unit's LoadCredential= hands over), else
+    /etc/credstore/atheron-s10.<id> (readable only when run as root). No third location: the old per-service directory is gone.
+    A dangling link does not exist, so a missing secret or a broken link resolves to the credstore path, which then fails to
+    open and the reader fails closed (VNC stays off)."""
+    candidates = []
+    if env.get("CREDENTIALS_DIRECTORY"):
+        candidates.append(os.path.join(env["CREDENTIALS_DIRECTORY"], cred_id))
+    candidates.append(os.path.join(credstore, CREDSTORE_NAMES[cred_id]))
+    return next((c for c in candidates if os.path.exists(c)), candidates[-1])
+
+
 # ---------------------------------------------------------------- guardian: decisions (pure)
 def plan_repairs(obs, cfg):
     """Decide repairs from an observation dict. Returns a list of actions:
@@ -567,8 +584,8 @@ def plan_repairs(obs, cfg):
                     verify=PKG_VNC)
             elif key:
                 # a key exists: never fall back to the unprotected UI start; refuse until a password exists too
-                act("vnc_nopass", "droidVNC-NG down; access key set but /etc/cerberus-s10/vnc-password missing: "
-                    "not starting without a VNC password")
+                act("vnc_nopass", "droidVNC-NG down; access key set but the VNC password credential (vnc-password) "
+                    "is missing or unreadable: not starting without a VNC password")
             elif not cfg["allow_unprotected"]:
                 act("vnc_off", "VNC desligado até rodar user-step-s10.sh --vnc-key (sem chave de acesso não há como "
                     "iniciar o droidVNC-NG com senha)")
@@ -688,10 +705,8 @@ def guard_config(env):
         "ssh_port": int(env.get("S10_SSH_PORT", "8022")),
         "vnc_port": int(env.get("S10_VNC_PORT", "5900")),
         "vnc_iface": env.get("S10_VNC_IFACE", "lo"),       # '' = all interfaces
-        "key_file": env.get("S10_VNC_KEY_FILE") or os.path.join(
-            env.get("CREDENTIALS_DIRECTORY", "/etc/cerberus-s10"), "vnc-access-key"),
-        "pass_file": env.get("S10_VNC_PASSWORD_FILE") or os.path.join(
-            env.get("CREDENTIALS_DIRECTORY", "/etc/cerberus-s10"), "vnc-password"),
+        "key_file": env.get("S10_VNC_KEY_FILE") or credential_path("vnc-access-key", env),
+        "pass_file": env.get("S10_VNC_PASSWORD_FILE") or credential_path("vnc-password", env),
         "home_ssid": env.get("S10_HOME_SSID", ""),
         "home_bssid": env.get("S10_HOME_BSSID", "").lower(),
         "allow_unprotected": env.get("S10_ALLOW_UNPROTECTED_VNC", "0") == "1",

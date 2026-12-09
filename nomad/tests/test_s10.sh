@@ -20,7 +20,7 @@ case "$*" in
 *"cat /run/cerberus-s10/estado.json"*)
     [ -n "${FAKE_ATHERON_DOWN:-}" ] && exit 255
     printf '%s\n' "${FAKE_STATE:-}"; exit 0 ;;
-*"cat /etc/cerberus-s10/vnc-password"*)
+*"cat /etc/credstore/atheron-s10.vnc-password"*)
     [ -n "${FAKE_ADMIN_DOWN:-}" ] && exit 255
     printf '%s\n' "${FAKE_VNC_PASS:-Zx9Qp2Lm}"; exit 0 ;;
 *":127.0.0.1:5900"*)
@@ -288,12 +288,15 @@ reset_env
 run setup-vnc
 expect_rc "setup-vnc ok" eq 0
 n=$((n + 1)); if [ "$(stat -c %a "$S10_VNC_PASSWORD_FILE")" = 600 ] && [ "$(cat "$S10_VNC_PASSWORD_FILE")" = Zx9Qp2Lm ]; then echo "ok   setup-vnc: 0600 file with the password"; else echo "FAIL setup-vnc file"; fail=$((fail + 1)); fi
-check "setup-vnc: ssh to admin host" 'ssh .*root@atheron-test cat /etc/cerberus-s10/vnc-password'
+check "setup-vnc: ssh to admin host" 'ssh .*root@atheron-test cat /etc/credstore/atheron-s10.vnc-password'
 refute "setup-vnc: password not echoed" 'Zx9Qp2Lm' "$TMP/out"
 refute "setup-vnc: password not in stderr" 'Zx9Qp2Lm' "$TMP/err"
 refute "setup-vnc: password not in argv" 'Zx9Qp2Lm'
 FAKE_ADMIN_DOWN=1 FAKE_VNC_PASS=x run setup-vnc
 expect_rc "setup-vnc fails when admin ssh fails" ne 0
+check "setup-vnc failure names the credstore file, not the old path" 'atheron-s10\.vnc-password' "$TMP/err"
+refute "setup-vnc failure never mentions the old directory" 'etc/cerberus-s10' "$TMP/err"
+refute "setup-vnc never reads the old directory" 'cat /etc/cerberus-s10/'
 n=$((n + 1)); if [ "$(cat "$S10_VNC_PASSWORD_FILE")" = Zx9Qp2Lm ]; then echo "ok   failed setup keeps the old file"; else echo "FAIL old file clobbered"; fail=$((fail + 1)); fi
 
 # krdc + wl-copy: senha na área de transferência por 30 s (aqui 1 s), depois limpa
@@ -328,7 +331,7 @@ check "vnc: identity key used" 'ssh -N -p 8022 -i .*nomad_ed25519 -o IdentitiesO
 FAKE_USB_DEVICES=$DEV run --usb
 check "usb tunnel uses the nomad key" 'ssh -CN -i .*nomad_ed25519 -o IdentitiesOnly=yes'
 run setup-vnc
-check "setup-vnc uses the nomad key" 'ssh -i .*nomad_ed25519 -o IdentitiesOnly=yes .*cat /etc/cerberus-s10/vnc-password'
+check "setup-vnc uses the nomad key" 'ssh -i .*nomad_ed25519 -o IdentitiesOnly=yes .*cat /etc/credstore/atheron-s10.vnc-password'
 FAKE_USB_DEVICES=$DEV S10_SSH_KEY="$HOME/.ssh/outra" run --usb
 refute "S10_SSH_KEY override: missing file means no -i" 'nomad_ed25519'
 FAKE_ATHERON_DOWN=1 run status
