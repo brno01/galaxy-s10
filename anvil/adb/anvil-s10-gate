@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""anvil-s10-gate: network door from ONE dev container to the S10's adb server on the anvil host.
+
+The adb protocol has no authentication, so the barriers are the source address: nftables (anvil_host), the unit's
+IPAddressAllow and the check here. One process per role, each on the gateway address of that role's bridge:
+
+  personal   the whole phone. Refused: what makes the server on the HOST open a connection or a listener (connect,
+             pair, forward, reverse) or takes it down (kill, tcpip, usb).
+  clubpetro  the policy of the work broker (atheron/s10-trabalho-adb), minus forwards on the host.
+
+`adb forward` is not done here: it would open the port on the host, where the container cannot reach it. The proxy in
+the container emulates it with plain `tcp:N` device streams, which both policies already judge.
+
+Environment: ANVIL_S10_ROLE, ANVIL_S10_LISTEN (ip:port), ANVIL_S10_ALLOW (source addresses), ANVIL_S10_UPSTREAM
+(adb server socket), and the broker's S10_TRABALHO_PACOTES / S10_TRABALHO_DENY_TCP for clubpetro.
+"""
+import asyncio
+import importlib.machinery
+import importlib.util
+import ipaddress
+import os
+import re
+import socket
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+UPSTREAM = "/run/anvil-s10/adb.sock"
+MAX_CONNECTIONS = 256   # every forwarded HTTP/websocket connection of Flutter is one adb connection
+HOST_FORWARD = re.compile(r"(forward:|killforward:|killforward-all$|list-forward$)")
+REFUSED_DEVICE = ("reverse:", "tcpip:", "usb:")
+
+
+def load_broker():
+    """The installed copy next to this file, or the source in the repository."""
+    for path in (os.path.join(HERE, "s10_broker.py"), os.path.join(HERE, "..", "..", "atheron", "s10-trabalho-adb")):
+        if os.path.exists(path):
+            loader = importlib.machinery.SourceFileLoader("s10_broker", path)
+            module = importlib.util.module_from_spec(importlib.util.spec_from_loader("s10_broker", loader))
+            loader.exec_module(module)
+            return module
+    raise FileNotFoundError("s10_broker.py not found next to %s" % HERE)
+
+
+broker = load_broker()
+
+
+def personal_decide(req, cfg):
+    """Allow-list for the server (host:) services, deny-list for the phone's. Same shape as broker.decide."""
+    cmd = broker.split_host(req)
+    if cmd is None:
+        if req.startswith(REFUSED_DEVICE):
+            return False, "%s is refused on the network path" % req.split(":", 1)[0], "pipe"
+        return True, "device service", "pipe"
+    if re.fullmatch(r"(transport|transport-id|tport):[A-Za-z0-9._:\[\]-]{1,128}|transport-(any|usb|local)", cmd):
+        return True, "transport", "transport"
+    if not HOST_FORWARD.match(cmd) and (cmd in broker.HOST_SIMPLE or re.fullmatch(r"wait-for-[a-z-]{1,30}", cmd)):
+        return True, "query", "host"
+    return False, "adb server service %s is refused on the network path" % cmd.split(":", 1)[0], "pipe"
+
+
+def work_decide(req, cfg):
+    cmd = broker.split_host(req)
+    if cmd is not None and HOST_FORWARD.match(cmd):
+        return False, "forwards are made by the proxy in the container, never on the host", "pipe"
+    return broker.decide(req, cfg)
+
+
+def parse_listen(value):
+    host, _, port = value.rpartition(":")
+    address = ipaddress.IPv4Address(host)
+    if address.is_unspecified or not port.isdigit():
+        raise ValueError("ANVIL_S10_LISTEN must be one address and a port, never a wildcard: %r" % value)
+    return str(address), int(port)
+
+
+def peer_address(writer):
+    peer = writer.get_extra_info("peername")
+    return peer[0] if peer else ""
+
+
+def settings(env):
+    """The broker's cfg for this role. Raises ValueError on anything that would leave the door open."""
+    role = env.get("ANVIL_S10_ROLE", "")
+    if role not in ("personal", "clubpetro"):
+        raise ValueError("ANVIL_S10_ROLE must be personal or clubpetro")
+    allow = {str(ipaddress.IPv4Address(item)) for item in env.get("ANVIL_S10_ALLOW", "").split()}
+    if not allow:
+        raise ValueError("ANVIL_S10_ALLOW is empty: list the container addresses")
+    cfg = broker.config(env)
+    cfg.update(name="anvil-s10", role=role, listen=parse_listen(env.get("ANVIL_S10_LISTEN", "")), uids=allow, identify=peer_address,
+               decide=personal_decide if role == "personal" else work_decide, max_conn=MAX_CONNECTIONS,
+               upstream=env.get("ANVIL_S10_UPSTREAM", UPSTREAM))
+    return cfg
+
+
+async def start(cfg):
+    host, port = cfg["listen"]
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    # the bridge may not have its address yet at boot (15 = IP_FREEBIND on Linux)
+    sock.setsockopt(socket.IPPROTO_IP, getattr(socket, "IP_FREEBIND", 15), 1)
+    sock.bind((host, port))
+    return await asyncio.start_server(lambda r, w: broker.handle(r, w, cfg), sock=sock)
+
+
+async def serve(cfg):
+    server = await start(cfg)
+    broker.log("anvil-s10-gate: %s on %s:%d for %s -> %s"
+               % (cfg["role"], *cfg["listen"], " ".join(sorted(cfg["uids"])), cfg["upstream"]))
+    async with server:
+        await server.serve_forever()
+
+
+def only_refusals(log):
+    """The owner's shell commands may carry secrets: the journal of the personal role keeps only what was refused."""
+    return lambda message: None if message.startswith("OK ") else log(message)
+
+
+def main():
+    try:
+        cfg = settings(os.environ)
+    except ValueError as error:
+        print("anvil-s10-gate: %s" % error, file=sys.stderr)
+        return 2
+    if cfg["role"] == "personal":
+        broker.log = only_refusals(broker.log)
+    asyncio.run(serve(cfg))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

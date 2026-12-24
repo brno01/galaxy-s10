@@ -84,6 +84,28 @@ ATTACKS = [
     "host-serial:a:b:get-state", "host-serial:192.0.2.5:37215:features", "host-transport-id:5:x:get-state",
     "host-serial:SER:connect:1.2.3.4:5", "host:tport:serial:SER\x01", "tcp:5555", "shell:ls --color=never /sdcard",
     "shell:echo !!", "shell:echo #x > /sdcard/a",
+    # the server reads "usb:transport" as the serial: what looks like a transport request is a server command
+    "host-serial:usb:transport:connect:192.0.2.1:22", "host-serial:usb:transport:kill",
+    "host-serial:tcp:transport:connect:192.0.2.1:22", "host-serial:udp:transport-any",
+    "host-serial:model:transport:connect:192.0.2.1:22", "host-serial:product:transport:kill",
+    "host-serial:device:transport:kill", "host-serial:vsock:transport:kill",
+    "host-serial:SER:transport-any", "host-serial:SER:tport:serial:x", "host-transport-id:5:transport:x",
+    # pm and am act on the FIRST operand, not the last
+    "shell:pm clear com.android.shell a.b", "shell:am force-stop com.android.systemui a.b",
+    "abb_exec:package\0clear\0com.android.providers.settings\0a.b", "shell:pm uninstall --user 0 com.android.shell a.b",
+    # protected app written with percent encoding inside an intent URI
+    "shell:am broadcast 'intent:#Intent;component=com%2Etailscale.ipn/.IPNReceiver;end'",
+    "shell:am start 'intent:#Intent;component=com%252Etermux/.app.TermuxActivity;end'",
+    # ps with options shows the command lines the guardian runs
+    "shell:ps -A -o PID,ARGS", "shell:ps -ef",
+    "localabstract:chrome_devtools_remote", "host:forward:tcp:0;localabstract:webview_devtools_remote_12",
+    "tcp:71436", "tcp:0",
+    "shell:pm install -g /data/local/tmp/a.apk", "exec:cmd package install -r -g -S 3000",
+    "abb_exec:package\0install\0-g\0-S\0003000", "abb_exec:package\0install-create\0--grant-runtime-permissions",
+    # files the owner's tools run or read from the shared temp directory
+    "shell:rm -f /data/local/tmp/scrcpy-server.jar", "shell:echo x > /data/local/tmp/scrcpy-server.jar",
+    "shell:chmod 777 /data/local/tmp/cerberus-ui.xml", "shell:screencap -p /data/local/tmp/cerberus-ui.xml",
+    "shell:uiautomator dump /data/local/tmp/cerberus-ui.xml",
 ]
 
 
@@ -170,6 +192,13 @@ class Sync(unittest.TestCase):
             out, err = self.run_stream(frame(ident, len(path), path))
             self.assertIsNotNone(err, path)
             self.assertEqual(out, b"")
+
+    def test_writing_over_the_owners_files_is_refused_and_reading_is_not(self):
+        path = b"/data/local/tmp/scrcpy-server.jar"
+        v1 = path + b",33188"
+        self.assertIsNotNone(self.run_stream(frame(b"SEND", len(v1), v1))[1])
+        self.assertIsNotNone(self.run_stream(frame(b"SND2", len(path), path))[1])
+        self.assertIsNone(self.run_stream(frame(b"STA2", len(path), path))[1])
 
     def test_symlink_in_any_base_refused(self):
         for mode in (b"0120777", b"0xA1FF", b"0XA1FF", b"41471", b" 41471", b"0o120777", b"", b"33188x"):
