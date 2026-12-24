@@ -78,7 +78,7 @@ No terminal de cada contêiner, como o usuário de desenvolvimento (precisa de `
 # personal
 bash ~/development/worktrees/galaxy-s10-adb/anvil/adb/container/setup.sh --role personal
 # clubpetro
-bash /var/tmp/anvil-s10-adb/container/setup.sh --role clubpetro
+bash /var/tmp/anvil-s10-adb/setup.sh --role clubpetro    # o push põe os arquivos direto nesta pasta
 # nos dois
 bash <caminho>/setup.sh --role <papel> --check && adb devices -l
 ```
@@ -86,6 +86,9 @@ bash <caminho>/setup.sh --role <papel> --check && adb devices -l
 Pacotes de trabalho (opcional, restringe `clear`, `uninstall` e afins), no host:
 `echo 'S10_TRABALHO_PACOTES=com.exemplo' > /etc/anvil/s10-adb-clubpetro.local` e
 `systemctl restart anvil-s10-adb-clubpetro`.
+
+O contêiner do trabalho nega a saída por padrão: depois do passo 50, rode também o passo 60 do bootstrap, que libera a
+15038 na ACL `anvil-clubpetro-egress` a partir da mesma declaração.
 
 ## Desfazer
 
