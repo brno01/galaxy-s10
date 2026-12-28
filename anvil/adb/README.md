@@ -23,6 +23,9 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\s10\s10-tela.ps1" -A
 O `-Atalhos` cria "S10 tela" na área de trabalho e no menu Iniciar (Ctrl+Alt+S). `-Rapido` serve para rede ruim e
 `-Maquina <apelido>` para outro apelido SSH.
 
+Para só acender a tela, sem janela: `s10-acordar` no contêiner pessoal (o clubpetro não pode: a política dele recusa
+`input`). Instale uma vez, a partir do checkout: `install -m 755 atheron/dev/s10-acordar ~/.local/bin/`.
+
 O VNC (droidVNC-NG no celular, noVNC e `tailscale serve` no anvil) foi desligado em 2026-12-28. Ele tinha dois
 problemas: o adb rodava dentro do serviço da tela e caía junto quando o VNC voltava sem senha, e o app voltava sem
 senha a cada reinício do celular. O que se perdeu: a tela no navegador, e a tela quando o USB ou o anvil estão fora.
