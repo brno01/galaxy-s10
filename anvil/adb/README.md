@@ -16,7 +16,7 @@ Uma vez, no PowerShell do nomad:
 ```powershell
 winget install --id Genymobile.scrcpy -e
 New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\s10" | Out-Null
-scp claude@anvil-dev-personal:development/worktrees/galaxy-s10-adb/windows/s10-tela.ps1 "$env:LOCALAPPDATA\s10\s10-tela.ps1"
+curl.exe -fsSL -o "$env:LOCALAPPDATA\s10\s10-tela.ps1" https://raw.githubusercontent.com/brno01/galaxy-s10/master/windows/s10-tela.ps1
 powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\s10\s10-tela.ps1" -Atalhos
 ```
 
@@ -62,7 +62,7 @@ bootstrap sem ele fecha as portas de novo (falha fechado).
 
 ## Bloco do dono
 
-Antes, no contêiner personal: `bash ~/development/worktrees/galaxy-s10-adb/anvil/adb/pack.sh`. Revise o que vai rodar
+Antes, no contêiner personal, com o checkout no `master` atualizado: `bash ~/development/galaxy-s10/anvil/adb/pack.sh`. Revise o que vai rodar
 como root (o sha256 só garante que o arquivo chegou igual, não quem o escreveu).
 
 No host, como root. Ajuste `B` e a configuração se o seu bootstrap estiver em outro lugar:
@@ -101,7 +101,7 @@ No terminal de cada contêiner, como o usuário de desenvolvimento (precisa de `
 
 ```bash
 # personal
-bash ~/development/worktrees/galaxy-s10-adb/anvil/adb/container/setup.sh --role personal
+bash ~/development/galaxy-s10/anvil/adb/container/setup.sh --role personal
 # clubpetro
 bash /var/tmp/anvil-s10-adb/setup.sh --role clubpetro    # o push põe os arquivos direto nesta pasta
 # nos dois
