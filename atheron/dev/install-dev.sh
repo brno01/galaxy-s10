@@ -6,6 +6,7 @@
 #   bash install-dev.sh --undo     remove what this script installed
 # Installs:
 #   ~/.local/bin/adb                      guard in front of /usr/bin/adb (refuses kill-server, tcpip, -a, ...)
+#   ~/.local/bin/s10-acordar              turns the S10 screen on
 #   ~/.config/dev/env.d/s10-adb.sh        ADB_SERVER_SOCKET -> the cerberus-s10 socket (sourced by ~/.bashrc)
 #   ~/.config/environment.d/s10-adb.conf  the same for systemd --user services
 set -euo pipefail
@@ -27,6 +28,7 @@ check() {
     else bad "grupo cerberus-s10 (root: bash user-step-s10.sh --dev-user $(id -un))"; fi
     if [ -r "$SOCK" ] && [ -w "$SOCK" ]; then ok "socket do adb $SOCK"; else bad "acesso ao socket $SOCK"; fi
     if cmp -s "$HERE/adb" "$BIN/adb"; then ok "$BIN/adb (proteção)"; else bad "$BIN/adb"; fi
+    if cmp -s "$HERE/s10-acordar" "$BIN/s10-acordar"; then ok "$BIN/s10-acordar"; else bad "$BIN/s10-acordar"; fi
     if cmp -s "$HERE/s10-adb.env.sh" "$ENVD/s10-adb.sh"; then ok "$ENVD/s10-adb.sh"; else bad "$ENVD/s10-adb.sh"; fi
     return "$rc"
 }
@@ -42,7 +44,7 @@ case "${1:-}" in
 --undo)
     cmp -s "$HERE/adb" "$BIN/adb" && rm -f "$BIN/adb"
     [ -e "$BIN/adb.antes-s10" ] && [ ! -e "$BIN/adb" ] && mv "$BIN/adb.antes-s10" "$BIN/adb"
-    rm -f "$ENVD/s10-adb.sh" "$ENVIRONMENTD/s10-adb.conf"
+    rm -f "$BIN/s10-acordar" "$ENVD/s10-adb.sh" "$ENVIRONMENTD/s10-adb.conf"
     reload_user_env
     echo "removido (o grupo cerberus-s10 continua: root, user-step-s10.sh --dev-user-undo $(id -un))."
     exit 0 ;;
@@ -56,6 +58,7 @@ if [ -e "$BIN/adb" ] && ! grep -q 'cerberus-s10 adb server' "$BIN/adb" 2>/dev/nu
     mv "$BIN/adb" "$BIN/adb.antes-s10"
 fi
 install -m 0755 "$HERE/adb" "$BIN/adb"
+install -m 0755 "$HERE/s10-acordar" "$BIN/s10-acordar"
 # systemd --user services and anything they start (not only interactive shells) see the socket too
 printf 'ADB_SERVER_SOCKET=localfilesystem:%s\n' "$SOCK" > "$ENVIRONMENTD/s10-adb.conf"
 install -m 0644 "$HERE/s10-adb.env.sh" "$ENVD/s10-adb.sh"

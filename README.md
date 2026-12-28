@@ -32,7 +32,7 @@ O adb do atheron **não tem listener TCP** (nem 5037): só o socket unix `/run/c
 | `docs/` | `testes-de-falha.md` (drills de recuperação) |
 | `nomad/` | `s10` (wrapper com 2 caminhos e `status`), `s10.desktop`, testes |
 | `windows/` | `s10-dev.sh` (VS Code no Debian do S10), `s10-apps.sh` + `s10-tela.ps1` (testar apps no S10 a partir do atheron: scrcpy), testes |
-| `atheron/dev/` | conta de desenvolvimento no atheron: `adb` de proteção, ambiente e `install-dev.sh` |
+| `atheron/dev/` | conta de desenvolvimento no atheron: `adb` de proteção, `s10-acordar`, ambiente e `install-dev.sh` |
 | `atheron/s10-trabalho*`, `s10-adb`, `s10-run` | conta de trabalho: intermediário do adb com lista de permissões, janela de 8 h ou modo sempre (`--sempre`, `s10-trabalho-profile.sh` e o drop-in `s10-trabalho-adb-sempre.conf`) e instalador `user-step-s10-trabalho.sh` |
 
 ## Testes e CI
@@ -48,6 +48,7 @@ bash atheron/tests/test_wol.sh
 bash atheron/tests/test_s10_dev.sh
 bash atheron/tests/test_dev_adb.sh
 bash atheron/tests/test_dev_install.sh
+bash atheron/tests/test_dev_acordar.sh
 bash windows/tests/test_s10_apps.sh
 pwsh -NoProfile -File windows/tests/test_s10_tela.ps1
 python3 -I atheron/tests/test_s10_trabalho_adb.py
@@ -296,6 +297,7 @@ VS Code (Windows) ── Remote-SSH :2222 ──▶ claude@atheron ── adb (g
 ```
 
 - **adb no atheron:** `user-step-s10.sh --dev-user claude` (root) põe a conta no grupo `cerberus-s10`. O `atheron/dev/install-dev.sh` (como a própria conta, sem root) instala o `adb` de proteção, que recusa `kill-server`, `tcpip`, `usb`, `-a`, `-L`, `server`/`nodaemon`, `disconnect` sem alvo e `forward --remove-all` (derrubariam o guardião ou abririam o celular para a rede). Ele também instala `ADB_SERVER_SOCKET` em `~/.config/dev/env.d/s10-adb.sh`, de modo que SDK, Flutter e Gradle usam o mesmo servidor. `adb devices`, `adb install`, `flutter run` funcionam direto.
+- **Acender a tela:** `s10-acordar` manda `KEYCODE_WAKEUP` pelo adb e confere depois. Não pergunta nada e pode repetir: com a tela já ligada, não manda tecla. Sai com 0 (ligada), 1 (a tecla não foi enviada), 2 (uso), 3 (S10 não está pronto no adb), 4 (sem acesso ao adb do guardião: falta o grupo `cerberus-s10` ou um login novo) ou 5 (tecla enviada, tela continua desligada).
 - **Tela (scrcpy):** `windows/s10-tela.ps1` hoje abre a tela pelo contêiner do anvil, não mais pelo `s10tunnel` do atheron (ver `anvil/adb/README.md`, "Tela no Windows (scrcpy)"). A porta local 15037 não briga com um adb do Windows (Android Studio).
 - O grupo dá à conta (e aos agentes que rodam nela) controle total do S10 pelo adb e leitura do `estado.json`. O `adb` de proteção evita acidentes (uma IDE, um script, um reflexo), não um processo hostil: a conta sempre pode chamar `/usr/bin/adb` direto. A fronteira de verdade é o grupo no socket. Tirar: `user-step-s10.sh --dev-user-undo claude` e `install-dev.sh --undo`.
 

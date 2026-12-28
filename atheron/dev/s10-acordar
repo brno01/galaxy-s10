@@ -1,0 +1,46 @@
+#!/bin/bash
+# Turns the S10 screen on (KEYCODE_WAKEUP through adb), then checks it. Idempotent: with the screen already on it
+# sends nothing. Works for a development account on the atheron (the guardian's adb socket, cerberus-s10 group) and in
+# the personal dev container of the anvil (adb's default server, 127.0.0.1:5037).
+# Exit: 0 = on, 1 = the key could not be sent, 2 = usage, 3 = S10 not ready on adb, 4 = no access to the guardian's
+#       adb socket, 5 = key sent but the screen stayed off
+# Installed by atheron/dev/install-dev.sh next to the guarded adb.
+set -euo pipefail
+
+# what gets EXECUTED and which server it talks to only come from the environment in the tests (S10_TESTE=1): a root
+# executor runs this through runuser, and an inherited variable must not pick the binary
+[ "${S10_TESTE:-}" = 1 ] || unset S10_ADB S10_CERBERUS_DIR
+unset ADB_SERVER_SOCKET ANDROID_ADB_SERVER_ADDRESS ANDROID_ADB_SERVER_PORT
+GUARDIAN=${S10_CERBERUS_DIR:-/run/cerberus-s10}
+KEYCODE_WAKEUP=224
+# by the script's own path: `runuser -u claude --` keeps root's HOME and PATH
+SELF_DIR=$(cd "$(dirname "$0")" && pwd)
+if [ -n "${S10_ADB:-}" ]; then ADB=$S10_ADB; elif [ -x "$SELF_DIR/adb" ]; then ADB=$SELF_DIR/adb; else ADB=adb; fi
+
+die() { echo "s10-acordar: $1" >&2; exit "$2"; }
+
+[ $# -eq 0 ] || die "uso: s10-acordar (sem argumentos)" 2
+if [ -d "$GUARDIAN" ]; then
+    export ADB_SERVER_SOCKET=localfilesystem:$GUARDIAN/adb.sock
+    [ -r "$GUARDIAN/adb.sock" ] ||
+        die "sem acesso a $GUARDIAN/adb.sock: esta conta precisa do grupo cerberus-s10 (root: user-step-s10.sh --dev-user $(id -un)) e de um login novo" 4
+fi
+
+# whole output first, then match: `| grep -q` would SIGPIPE adb on the real (long) dumpsys and fail under pipefail
+awake() {
+    local out
+    out=$("$ADB" shell dumpsys power 2>/dev/null || true)
+    case $out in *mWakefulness=Awake*) return 0 ;; esac
+    return 1
+}
+
+state=$("$ADB" get-state 2>/dev/null || true)
+[ "$state" = device ] || die "S10 não está pronto no adb (estado: ${state:-ausente})" 3
+if awake; then
+    echo "tela do S10 já estava ligada"
+    exit 0
+fi
+"$ADB" shell input keyevent "$KEYCODE_WAKEUP" > /dev/null || die "o adb não conseguiu mandar a tecla de acordar" 1
+sleep "${S10_ACORDAR_ESPERA:-1}"
+awake || die "tecla de acordar enviada, mas a tela continua desligada" 5
+echo "tela do S10 ligada"

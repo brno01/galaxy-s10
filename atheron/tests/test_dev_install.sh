@@ -23,8 +23,8 @@ ok "install exits 0" "[ $rc -eq 0 ]"
 ok "install: systemd --user rereads environment.d" "grep -qx 'systemctl --user daemon-reload' '$CALLS'"
 FAKE_SYSTEMCTL_RC=1 FAKE_MEMBER=1 inst > "$T/out" 2>&1; rc=$?
 ok "install without a systemd --user: done, but says so" "[ $rc -eq 0 ] && grep -q 'enable-linger' '$T/out'"
-ok "install: adb guard and env" "cmp -s '$DEV/adb' '$H/.local/bin/adb' && cmp -s '$DEV/s10-adb.env.sh' '$H/.config/dev/env.d/s10-adb.sh'"
-ok "install: executable 0755" "[ \"\$(stat -c %a '$H/.local/bin/adb')\" = 755 ]"
+ok "install: adb guard, s10-acordar and env" "cmp -s '$DEV/adb' '$H/.local/bin/adb' && cmp -s '$DEV/s10-acordar' '$H/.local/bin/s10-acordar' && cmp -s '$DEV/s10-adb.env.sh' '$H/.config/dev/env.d/s10-adb.sh'"
+ok "install: executables 0755" "[ \"\$(stat -c %a '$H/.local/bin/adb')\" = 755 ] && [ \"\$(stat -c %a '$H/.local/bin/s10-acordar')\" = 755 ]"
 inst > "$T/out" 2>&1; rc=$?
 ok "install without the group: explains" "[ $rc -eq 0 ] && grep -q 'dev-user' '$T/out'"
 inst --check > "$T/out" 2>&1; rc=$?
@@ -32,7 +32,7 @@ ok "check reports the missing group" "[ $rc -ne 0 ] && grep -q 'FALTA:  grupo ce
 : > "$CALLS"
 inst --undo > "$T/out" 2>&1; rc=$?
 ok "undo: systemd --user rereads environment.d" "grep -qx 'systemctl --user daemon-reload' '$CALLS'"
-ok "undo removes files" "[ $rc -eq 0 ] && [ ! -e '$H/.local/bin/adb' ] && [ ! -e '$H/.config/dev/env.d/s10-adb.sh' ] && [ ! -e '$H/.config/environment.d/s10-adb.conf' ]"
+ok "undo removes files" "[ $rc -eq 0 ] && [ ! -e '$H/.local/bin/adb' ] && [ ! -e '$H/.local/bin/s10-acordar' ] && [ ! -e '$H/.config/dev/env.d/s10-adb.sh' ] && [ ! -e '$H/.config/environment.d/s10-adb.conf' ]"
 # an adb the account already had survives install + undo
 printf '#!/bin/sh\necho meu adb\n' > "$H/.local/bin/adb"
 FAKE_MEMBER=1 inst > "$T/out" 2>&1
