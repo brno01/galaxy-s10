@@ -15,14 +15,14 @@ ok() { n=$((n + 1)); if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fai
 run() { : > "$T/calls"; bash "$GUARD" "$@" > "$T/out" 2>&1; }
 
 for c in "devices" "install app.apk" "-s SER install -r app.apk" "shell getprop ro.product.model" "logcat -d" \
-         "forward tcp:5901 tcp:5900" "forward --remove tcp:5901" "reverse tcp:8080 tcp:8080" "reverse --remove-all" "-H 127.0.0.1 -P 5037 devices" \
+         "forward tcp:5901 tcp:5900" "forward --remove tcp:5901" "forward --remove tcp:15900" "reverse tcp:8080 tcp:8080" "reverse --remove-all" "-H 127.0.0.1 -P 5037 devices" \
          "start-server" "-s SER shell echo kill-server"; do
     # shellcheck disable=SC2086  # word splitting is the point: each string is an argv
     run $c; rc=$?
     ok "passes: adb $c" "[ $rc -eq 0 ] && grep -qxF 'localfilesystem:/run/cerberus-s10/adb.sock|$c' '$T/calls'"
 done
 for c in "kill-server" "-s SER kill-server" "tcpip 5555" "usb" "nodaemon server" "server" "-a devices" "-L tcp:5037 devices" \
-         "disconnect" "disconnect 192.0.2.5:5555" "forward --remove-all" "forward --remove tcp:15900" "-s SER forward --remove tcp:27183"; do
+         "disconnect" "disconnect 192.0.2.5:5555" "forward --remove-all" "-s SER forward --remove tcp:27183"; do
     # shellcheck disable=SC2086
     run $c; rc=$?
     ok "refuses: adb $c" "[ $rc -eq 64 ] && [ ! -s '$T/calls' ] && grep -q 'recusado' '$T/out'"

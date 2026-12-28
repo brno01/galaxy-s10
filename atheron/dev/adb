@@ -37,8 +37,8 @@ usb) refuse "$sub" "reiniciaria o adbd do celular e derrubaria o adb sem fio" ;;
 disconnect) refuse "disconnect" "derrubaria o adb sem fio que o guardião mantém" ;;
 forward)
     case "$next" in
-    --remove-all) refuse "forward --remove-all" "apagaria os encaminhamentos do scrcpy e da tela" ;;
-    --remove) case "${args[$((i + 2))]:-}" in tcp:15900|tcp:27183) refuse "forward --remove ${args[$((i + 2))]}" "é o encaminhamento da tela (15900) ou do scrcpy (27183)" ;; esac ;;
+    --remove-all) refuse "forward --remove-all" "apagaria os encaminhamentos do scrcpy" ;;
+    --remove) case "${args[$((i + 2))]:-}" in tcp:27183) refuse "forward --remove ${args[$((i + 2))]}" "é o encaminhamento do scrcpy" ;; esac ;;
     esac ;;
 esac
 exec "$REAL" "$@"

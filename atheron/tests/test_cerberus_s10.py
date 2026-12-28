@@ -145,7 +145,6 @@ def full_snap():
                             "ok": False, "ok_tailnet": True, "ativa": "usb"},
             "tailscale": {"ok": True, "ip": "100.64.0.10"},
             "ssh_termux": {"ok": True, "porta": 8022},
-            "vnc": {"ok": None, "porta": 5900, "loopback": None},
         },
         "guardiao": {"reparos": ["x"], "reparar": True, "shizuku": {"ok": True}},
     }
@@ -158,24 +157,24 @@ class PublicSummary(unittest.TestCase):
         self.assertEqual(out["versao"], 1)
         self.assertEqual(out["gerado_em"], 1000)
         self.assertEqual(set(out["bateria"]), {"nivel", "status", "temperatura_c", "saude"})
-        self.assertEqual(set(out["caminhos"]), {"usb", "adb_sem_fio", "tailscale", "ssh_termux", "vnc"})
+        self.assertEqual(set(out["caminhos"]), {"usb", "adb_sem_fio", "tailscale", "ssh_termux"})
         self.assertEqual(out["caminhos"], {"usb": True, "adb_sem_fio": False, "tailscale": True,
-                                           "ssh_termux": True, "vnc": None})
+                                           "ssh_termux": True})
         text = json.dumps(out)
         self.assertIsNone(re.search(r"\d+\.\d+\.\d+\.\d+", text))
-        for secret in ("37123", "8022", "5900", "R58M12ABCDE", "homenet", "device", "guardiao", "serial"):
+        for secret in ("37123", "8022", "R58M12ABCDE", "homenet", "device", "guardiao", "serial"):
             self.assertNotIn(secret, text)
 
     def test_public_summary_unknown_path_is_null(self):
         s = full_snap()
-        del s["caminhos"]["vnc"]
+        del s["caminhos"]["usb"]
         del s["caminhos"]["tailscale"]["ok"]
         out = m.public_summary(s, m.Alerts(), 1000)
-        self.assertIsNone(out["caminhos"]["vnc"])
+        self.assertIsNone(out["caminhos"]["usb"])
         self.assertIsNone(out["caminhos"]["tailscale"])
         s.pop("caminhos")
         out = m.public_summary(s, m.Alerts(), 1000)
-        self.assertEqual(out["caminhos"], {k: None for k in ("usb", "adb_sem_fio", "tailscale", "ssh_termux", "vnc")})
+        self.assertEqual(out["caminhos"], {k: None for k in ("usb", "adb_sem_fio", "tailscale", "ssh_termux")})
 
     def test_public_summary_no_battery(self):
         s = full_snap()
@@ -282,7 +281,6 @@ class AtomicWriter(unittest.TestCase):
 
 
 # ---------------------------------------------------------------- guardian
-SECRET = "SEKRET-key-0123456789abcdef"  # gitleaks:allow (fake test value)
 SERIAL = "R58M12ABCDE"
 TS_IP = "100.64.0.10"
 TEST_ENV = {"S10_TAILNET_IP": TS_IP, "S10_HOME_SSID": "homenet", "S10_HOME_BSSID": "02:00:00:00:00:ab",
@@ -326,22 +324,10 @@ class GuardParsing(unittest.TestCase):
         self.assertTrue(m.parse_whitelist(t, "com.tailscale.ipn"))
         self.assertTrue(m.parse_whitelist(t, "com.termux"))
         self.assertFalse(m.parse_whitelist(t, "com.termux.boot"))   # not a prefix match
-        self.assertFalse(m.parse_whitelist(t, "net.christianbeier.droidvnc_ng"))
 
-    def test_appops_and_activity(self):
-        self.assertEqual(m.parse_appop(fx("appops_allow.txt"), "PROJECT_MEDIA"), "allow")
-        self.assertEqual(m.parse_appop(fx("appops_default.txt"), "PROJECT_MEDIA"), "default")
-        self.assertIsNone(m.parse_appop("No operations.", "PROJECT_MEDIA"))
+    def test_resolve_activity(self):
         self.assertEqual(m.parse_resolve_activity(fx("resolve_activity.txt")), "com.tailscale.ipn/.MainActivity")
         self.assertIsNone(m.parse_resolve_activity("No activity found"))
-
-    def test_a11y_merge_appends(self):
-        svc = "net.christianbeier.droidvnc_ng/.InputService"
-        self.assertEqual(m.merge_a11y("", svc), svc)
-        self.assertEqual(m.merge_a11y("a.b/.C", svc), "a.b/.C:" + svc)
-        self.assertEqual(m.merge_a11y("a.b/.C:" + svc, svc), "a.b/.C:" + svc)
-        self.assertTrue(m.has_a11y_service("x/y:net.christianbeier.droidvnc_ng/net.christianbeier.droidvnc_ng.InputService",
-                                           m.PKG_VNC))
 
     def test_focus(self):
         self.assertEqual(m.parse_focus(fx("focus_wifi_dialog.txt")), m.WIFI_CONFIRM_FOCUS)
@@ -361,20 +347,7 @@ class GuardParsing(unittest.TestCase):
         self.assertIsNone(m.plan_confirm_taps(m.parse_ui_nodes(fx("ui_other_dialog.xml"))))
         self.assertIsNone(m.plan_confirm_taps(m.parse_ui_nodes("not xml")))
 
-    def test_vnc_toggle_label_logic(self):
-        for t, want in (("COMEÇAR", True), ("Começar", True), ("START", True), ("start", True),
-                        ("PARAR", False), ("STOP", False), ("", False), ("COMEÇAR AGORA", False)):
-            self.assertEqual(m.is_start_label(t), want, t)
-        self.assertEqual(m.plan_vnc_toggle_tap(m.parse_ui_nodes(fx("ui_vnc_stopped.xml"))), (359, 949))
-        self.assertIsNone(m.plan_vnc_toggle_tap(m.parse_ui_nodes(fx("ui_vnc_running.xml"))))
-        self.assertIsNone(m.plan_vnc_toggle_tap(m.parse_ui_nodes(fx("ui_vnc_scrolled_up.xml"))))
-        self.assertFalse(hasattr(m, "plan_consent_tap"))      # MediaProjection consent is never auto-tapped
-
-    def test_perm_and_shizuku_parsing(self):
-        t = fx("dumpsys_package_vnc_perms.txt")
-        self.assertFalse(m.parse_perm_granted(t, "android.permission.WRITE_EXTERNAL_STORAGE"))
-        self.assertTrue(m.parse_perm_granted(t, "android.permission.READ_EXTERNAL_STORAGE"))
-        self.assertIsNone(m.parse_perm_granted("", "android.permission.READ_EXTERNAL_STORAGE"))
+    def test_shizuku_parsing(self):
         self.assertTrue(m.parse_shizuku_running(fx("ps_shizuku.txt")))
         self.assertFalse(m.parse_shizuku_running(""))
         self.assertFalse(m.parse_shizuku_running("u0_a1 5 1 grep shizuku_server"))
@@ -391,38 +364,21 @@ class GuardParsing(unittest.TestCase):
         self.assertEqual(m.parse_avahi_tls(fx("avahi_tls.txt"), "EXAMPLESERIAL"), [("192.0.2.30", 41234)])
         self.assertEqual(m.parse_avahi_tls("garbage", "X"), [])
 
-    def test_read_secret(self):
-        with tempfile.TemporaryDirectory() as d:
-            p = os.path.join(d, "k")
-            self.assertIsNone(m.read_secret(p))
-            for content, want in (("  " + SECRET + "\n", SECRET), ("bad key; rm -rf /\n", None), ("", None)):
-                with open(p, "w") as f:
-                    f.write(content)
-                self.assertEqual(m.read_secret(p), want)
-
-
 class FakePhone:
     """Stateful fake of `adb`: understands the commands the guardian issues."""
 
     def __init__(self):
         self.s = {("global", "stay_on_while_plugged_in"): "0", ("global", "adb_wifi_enabled"): "0",
-                  ("secure", "always_on_vpn_app"): "null", ("secure", "always_on_vpn_lockdown"): "1",
-                  ("secure", "enabled_accessibility_services"): "com.other/.Svc",
-                  ("secure", "accessibility_enabled"): "0"}
+                  ("secure", "always_on_vpn_app"): "null", ("secure", "always_on_vpn_lockdown"): "1"}
         self.wifi = False
         self.ts = False
         self.idle = {"com.termux"}
-        self.projection = "default"
         self.ports = {41233: "*"}
         self.tls = "37215"
         self.calls = []
-        self.inputs = []
         self.sigs = {}
         self.mdns_text = ""
-        self.screen = None
-        self.swipes = 0
         self.keys = []
-        self.need_scroll = False
         self.logcat_port = None
         self.logcat_after_toggle = None
         self.toggled_off = False
@@ -434,9 +390,6 @@ class FakePhone:
         self.dump_calls = 0
         self.shizuku_installed = True
         self.shizuku_running = False
-        self.perms = {"android.permission.WRITE_EXTERNAL_STORAGE": False,
-                      "android.permission.READ_EXTERNAL_STORAGE": False}
-        self.vnc_works = True
         self.sshd_works = True
         self.phantom = "null"        # device_config activity_manager max_phantom_processes (unset)
         self.sync_disabled = False
@@ -444,10 +397,10 @@ class FakePhone:
     def writes(self):
         return [c for c in self.calls
                 if c[:2] == ["settings", "put"] or c[:2] == ["svc", "wifi"] or c[:1] == ["am"]
-                or c[:3] == ["dumpsys", "deviceidle", "whitelist"] and len(c) > 3 or c[:2] == ["appops", "set"]
+                or c[:3] == ["dumpsys", "deviceidle", "whitelist"] and len(c) > 3
                 or c[:1] == ["device_config"] and c[1] != "get"]
 
-    def __call__(self, cmd, input_text=None, timeout=15):
+    def __call__(self, cmd, timeout=15):
         if cmd[0] == "avahi-browse":
             self.calls.append(["avahi-browse"])
             return (0, self.avahi_text) if self.avahi_text is not None else (255, "")
@@ -457,11 +410,6 @@ class FakePhone:
                 return 0, self.mdns_text
             return 0, ""
         a = cmd[4:]
-        if input_text is not None:
-            self.inputs.append(input_text)
-            if self.vnc_works:
-                self.ports[5900] = "127.0.0.1"
-            return 0, ""
         self.calls.append(a)
         if a[:2] == ["settings", "get"]:
             return 0, self.s[(a[2], a[3])] + "\n"
@@ -495,9 +443,7 @@ class FakePhone:
                 return 0, "priority=0\ncom.termux/.app.TermuxActivity\n"
             return 0, fx("resolve_activity.txt")
         if a[:2] == ["am", "start"]:
-            if a[3].endswith("droidvnc_ng/.MainActivity"):
-                self.screen = "vnc_running" if 5900 in self.ports else "vnc"
-            elif a[3].startswith("com.termux/"):
+            if a[3].startswith("com.termux/"):
                 if self.sshd_works:
                     self.ports[8022] = "0.0.0.0"
             else:
@@ -512,50 +458,26 @@ class FakePhone:
                 self.idle.add(a[3][1:])
                 return 0, ""
             return 0, "".join("user,%s,10%03d\n" % (p, i) for i, p in enumerate(sorted(self.idle)))
-        if a[:2] == ["appops", "get"]:
-            return 0, "PROJECT_MEDIA: %s\n" % self.projection
-        if a[:2] == ["appops", "set"]:
-            self.projection = "allow"
-            return 0, ""
         if a[:2] == ["ss", "-ltn"]:
             return 0, "State Recv-Q Send-Q Local Address:Port Peer Address:Port\n" + "".join(
                 "LISTEN 0 8 %s:%d 0.0.0.0:*\n" % (ad, p) for p, ad in self.ports.items())
         if a[0].startswith("logcat"):
             return 0, ("Received tls port=%d\n" % self.logcat_port) if self.logcat_port else ""
         if a[0].startswith("dumpsys window"):
-            if self.screen in ("vnc", "vnc_running"):
-                return 0, fx("focus_vnc_main.txt")
-            if self.screen == "consent":
-                return 0, fx("focus_consent.txt")
             return 0, fx(self.focus_file) if self.dialog else fx("focus_launcher.txt")
         if a[:2] == ["uiautomator", "dump"]:
             self.dump_calls += 1
             return 0, ""
         if a[0].startswith("head -c") and a[0].endswith("cerberus-ui.xml"):
-            if self.screen == "vnc":
-                return 0, fx("ui_vnc_scrolled_up.xml" if self.need_scroll and self.swipes < 1 else "ui_vnc_stopped.xml")
-            if self.screen == "vnc_running":
-                return 0, fx("ui_vnc_running.xml")
-            if self.screen == "consent":
-                return 0, fx("ui_consent_dialog.xml")
             return 0, fx("ui_wifi_debug_dialog.xml")
         if a[:2] == ["rm", "-f"]:
             self.removed = a[2]
             return 0, ""
-        if a[:2] == ["input", "swipe"]:
-            self.swipes += 1
-            return 0, ""
         if a[:3] == ["input", "keyevent", "3"]:
             self.keys.append(3)
-            self.screen = None
             return 0, ""
         if a[:2] == ["input", "tap"]:
             self.taps.append((int(a[2]), int(a[3])))
-            xy = (int(a[2]), int(a[3]))
-            if self.screen == "vnc" and xy == (359, 949):
-                self.ports[5900] = "127.0.0.1"
-                self.screen = "vnc_running"
-                return 0, ""
             if (int(a[2]), int(a[3])) == (512, 898) and self.dialog:
                 self.adb_wifi_reverts = False
                 self.dialog = False
@@ -573,11 +495,6 @@ class FakePhone:
             pkg = a[0].split()[2]
             sig = self.sigs.get(pkg, "3a2b1c9")
             return (0, "    signatures=PackageSignatures{4f1 version:3, signatures:[%s], past signatures:[]}\n" % sig) if sig else (0, "")
-        if a[0].startswith("dumpsys package"):
-            return 0, "".join("        %s: granted=%s, flags=[ ]\n" % (p, str(g).lower()) for p, g in self.perms.items())
-        if a[:2] == ["pm", "grant"]:
-            self.perms[a[3]] = True
-            return 0, ""
         if a[0] == "getprop":
             return 0, (self.tls if self.s[("global", "adb_wifi_enabled")] == "1" else "") + "\n"
         if a[0] == "ip":
@@ -593,10 +510,7 @@ def make_snap(estado="device"):
 g_sleeps = []
 
 
-PASSWORD = "Zx9Qp2Lm"
-
-
-def make_guardian(phone, probes=None, key=SECRET, pw=PASSWORD, **cfg_over):
+def make_guardian(phone, probes=None, **cfg_over):
     cfg = m.guard_config(dict(TEST_ENV))
     cfg.update(pins_file=None)
     cfg.update(cfg_over)
@@ -607,8 +521,8 @@ def make_guardian(phone, probes=None, key=SECRET, pw=PASSWORD, **cfg_over):
 
     pr = probes or {"tcp": tcp, "ping": lambda ip: st["ping"]}
     logs = []
-    g = m.Guardian(phone, cfg, "adb", None, pr, logf=logs.append, read_key=lambda p: key,
-                   sleep=lambda s: g_sleeps.append(s), read_pass=lambda p: pw)
+    g = m.Guardian(phone, cfg, "adb", None, pr, logf=logs.append,
+                   sleep=lambda s: g_sleeps.append(s))
     g.st, g.logs = st, logs
     return g
 
@@ -626,9 +540,8 @@ class GuardianRepairs(unittest.TestCase):
         _, lines = cyc(g, 0)
         ids = [l.split()[1].rstrip(":") for l in lines if l.startswith("REPAIR")]
         for want in ("stay_on", "wifi", "adb_wifi", "vpn_app", "vpn_lockdown", "tailscale_start",
-                     "idle_com.tailscale.ipn", "idle_com.termux.boot", "idle_net.christianbeier.droidvnc_ng",
-                     "projection", "a11y_service", "a11y_enabled", "vnc_start", "termux_start", "shizuku",
-                     "grant_WRITE_EXTERNAL_STORAGE", "grant_READ_EXTERNAL_STORAGE", "phantom_procs"):
+                     "idle_com.tailscale.ipn", "idle_com.termux.boot",
+                     "termux_start", "shizuku", "phantom_procs"):
             self.assertIn(want, ids)
         self.assertNotIn("idle_com.termux", ids)   # already whitelisted: no write
         self.assertEqual(ph.s[("global", "stay_on_while_plugged_in")], "7")
@@ -642,11 +555,13 @@ class GuardianRepairs(unittest.TestCase):
         self.assertEqual([l for l in lines if l.startswith("REPAIR")], [])
         self.assertEqual(ph.writes(), [])   # read first, write only on drift
 
-    def test_accessibility_append_not_clobber(self):
+    def test_vnc_is_gone(self):
+        """droidVNC-NG was dropped on 2026-12-28 (the screen is scrcpy): the guardian must not bring it back."""
         ph = FakePhone()
-        cyc(make_guardian(ph), 0)
-        self.assertEqual(ph.s[("secure", "enabled_accessibility_services")],
-                         "com.other/.Svc:net.christianbeier.droidvnc_ng/.InputService")
+        g = make_guardian(ph)
+        snap, _ = cyc(g, 0)
+        self.assertNotIn("vnc", (json.dumps(ph.calls) + json.dumps(snap) + "".join(g.logs)).lower())
+        self.assertEqual(set(snap["caminhos"]), {"usb", "adb_sem_fio", "tailscale", "ssh_termux"})
 
     def test_repairs_only_drifted_value(self):
         ph = FakePhone()
@@ -672,76 +587,6 @@ class GuardianRepairs(unittest.TestCase):
                               m.guard_config(dict(TEST_ENV)))
         self.assertEqual(acts, [])
 
-    def test_secret_never_in_argv_or_logs_or_state(self):
-        ph = FakePhone()
-        g = make_guardian(ph)
-        snap, lines = cyc(g, 0)
-        cyc(g, 200)
-        self.assertEqual(len(ph.inputs), 1)
-        self.assertIn(SECRET, ph.inputs[0])            # delivered through stdin only
-        self.assertIn("EXTRA_ACCESS_KEY", ph.inputs[0])
-        self.assertIn("EXTRA_INTERFACE lo", ph.inputs[0].replace("'", ""))
-        self.assertTrue(ph.inputs[0].endswith("exit\n"))
-        blob = json.dumps(ph.calls) + "\n".join(g.logs) + json.dumps(snap)
-        self.assertNotIn(SECRET, blob)
-        self.assertIn(PASSWORD, ph.inputs[0])             # the VNC password travels the same way
-        self.assertIn("EXTRA_PASSWORD", ph.inputs[0])
-        self.assertNotIn(PASSWORD, blob)
-
-    def test_vnc_without_key_stays_off_by_default(self):
-        ph = FakePhone()
-        g = make_guardian(ph, key=None)
-        cyc(g, 0)
-        cyc(g, 200)
-        self.assertEqual(ph.inputs, [])
-        self.assertEqual(ph.taps.count((359, 949)), 0)
-        self.assertFalse([c for c in ph.calls if c[:3] == ["am", "start", "-n"] and "droidvnc" in c[3]])
-        self.assertEqual(len([l for l in g.logs if "VNC desligado até rodar" in l]), 1)
-
-    def test_exposed_vnc_without_password_is_force_stopped(self):
-        ph = FakePhone()
-        ph.ports = {5900: "*", 8022: "0.0.0.0"}
-        g = make_guardian(ph, key=None)
-        cyc(g, 0)
-        self.assertIn(["am", "force-stop", m.PKG_VNC], ph.calls)
-        self.assertTrue(any(l.startswith("REPAIR vnc_exposed_stop") for l in g.logs))
-        ph2 = FakePhone()
-        ph2.ports = {5900: "*", 8022: "0.0.0.0"}
-        cyc(make_guardian(ph2), 0)                       # key + password configured: not stopped
-        self.assertNotIn(["am", "force-stop", m.PKG_VNC], ph2.calls)
-        ph3 = FakePhone()
-        ph3.ports = {5900: "127.0.0.1", 8022: "0.0.0.0"}
-        cyc(make_guardian(ph3, key=None), 0)             # loopback: never stopped
-        self.assertNotIn(["am", "force-stop", m.PKG_VNC], ph3.calls)
-
-    def test_ui_fallback_checks_the_signing_pin(self):
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "pins.json")
-            with open(path, "w") as f:
-                json.dump({m.PKG_VNC: "other"}, f)
-            ph = FakePhone()
-            g = make_guardian(ph, key=None, allow_unprotected=True, pins_file=path)
-            cyc(g, 0)
-            self.assertEqual(ph.taps.count((359, 949)), 0)
-            self.assertTrue(any("CHANGED" in l for l in g.logs))
-
-    def test_script_rejects_shell_injection(self):
-        with self.assertRaises(ValueError):
-            m.vnc_start_script("x'; reboot; '", 5900, "lo")
-        with self.assertRaises(ValueError):
-            m.vnc_start_script(SECRET, 5900, "lo; reboot")
-
-    def test_start_cooldown(self):
-        ph = FakePhone()
-        ph.vnc_works = False
-        g = make_guardian(ph)
-        cyc(g, 0)
-        cyc(g, 30)
-        cyc(g, 100)
-        self.assertEqual(len(ph.inputs), 1)       # retried only after the cooldown
-        cyc(g, 121)
-        self.assertEqual(len(ph.inputs), 2)
-
     def test_termux_opened_when_sshd_down_and_rate_limited(self):
         ph = FakePhone()
         ph.sshd_works = False
@@ -762,86 +607,6 @@ class GuardianRepairs(unittest.TestCase):
         g = make_guardian(ph)
         cyc(g, 0)
         self.assertTrue(any(l.startswith("REPAIR termux_start") and "sshd up" in l for l in g.logs))
-
-    def test_vnc_ui_start_without_key(self):
-        ph = FakePhone()
-        g = make_guardian(ph, key=None, allow_unprotected=True)
-        cyc(g, 0)
-        self.assertEqual(ph.inputs, [])
-        self.assertEqual(ph.taps.count((359, 949)), 1)
-        self.assertIn(3, ph.keys)
-        self.assertTrue(any(l.startswith("REPAIR vnc_start") and "tapped START" in l and "port up" in l for l in g.logs))
-        self.assertEqual(ph.removed, m.UI_DUMP)
-
-    def test_vnc_ui_scrolls_at_most_twice(self):
-        ph = FakePhone()
-        ph.need_scroll = True
-        cyc(make_guardian(ph, key=None, allow_unprotected=True), 0)
-        self.assertEqual(ph.swipes, 1)
-        self.assertIn((359, 949), ph.taps)
-        ph2 = FakePhone()
-        ph2.need_scroll = True
-        orig = ph2.__call__
-        ph2.swipes = -99                    # button never appears
-        cyc(make_guardian(ph2, key=None, allow_unprotected=True), 0)
-        self.assertEqual(ph2.swipes, -97)   # exactly 2 swipes, then gives up
-        self.assertNotIn((359, 949), ph2.taps)
-
-    def test_vnc_ui_never_taps_stop_label_or_wrong_focus(self):
-        ph = FakePhone()
-        g = make_guardian(ph, key=None, allow_unprotected=True)
-        ph.ports = {41233: "*"}
-        real = ph.__call__
-
-        def running(cmd, input_text=None, timeout=15):
-            r = real(cmd, input_text, timeout)
-            if cmd[4:6] == ["am", "start"] and cmd[7].endswith("MainActivity"):
-                ph.screen = "vnc_running"           # button reads PARAR although port is down
-            return r
-        g2 = make_guardian(running, key=None, allow_unprotected=True)
-        cyc(g2, 0)
-        self.assertNotIn((359, 949), ph.taps)
-        self.assertTrue(any("not offering START" in l for l in g2.logs))
-        ph3 = FakePhone()
-        ph3.focus_file = "focus_launcher.txt"
-        orig = ph3.__call__
-
-        def wrong_focus(cmd, input_text=None, timeout=15):
-            if cmd[4:6] == ["am", "start"] and cmd[7].endswith("MainActivity"):
-                return 0, ""                        # activity never reaches the screen
-            return orig(cmd, input_text, timeout)
-        cyc(make_guardian(wrong_focus, key=None, allow_unprotected=True), 0)
-        self.assertEqual(ph3.taps, [])
-
-    def test_vnc_ui_rate_limited(self):
-        ph = FakePhone()
-        ph.screen = None
-        ph.vnc_never = True
-        g = make_guardian(ph, key=None, allow_unprotected=True)
-        orig = ph.__call__
-
-        def never_up(cmd, input_text=None, timeout=15):
-            r = orig(cmd, input_text, timeout)
-            ph.ports.pop(5900, None)
-            return r
-        g = make_guardian(never_up, key=None, allow_unprotected=True)
-        cyc(g, 0)
-        cyc(g, 60)
-        cyc(g, 170)
-        self.assertEqual(ph.taps.count((359, 949)), 1)
-        cyc(g, 181)
-        self.assertEqual(ph.taps.count((359, 949)), 2)
-
-    def test_permissions_granted_once_and_idempotent(self):
-        ph = FakePhone()
-        g = make_guardian(ph)
-        cyc(g, 0)
-        grants = [c for c in ph.calls if c[:2] == ["pm", "grant"]]
-        self.assertEqual(len(grants), 2)
-        self.assertTrue(all(c[2] == m.PKG_VNC for c in grants))
-        ph.calls.clear()
-        cyc(g, 30)
-        self.assertEqual([c for c in ph.calls if c[:2] == ["pm", "grant"]], [])
 
     def test_shizuku_started_only_when_down_and_rate_limited(self):
         ph = FakePhone()
@@ -870,7 +635,6 @@ class GuardianRepairs(unittest.TestCase):
         g = make_guardian(ph, repair=False)
         cyc(g, 0)
         self.assertEqual(ph.writes(), [])
-        self.assertEqual(ph.inputs, [])
         self.assertTrue(any("repair off" in l for l in g.logs))
 
     def test_tailscale_unresolvable_launcher(self):
@@ -906,40 +670,7 @@ class GuardianStuck(unittest.TestCase):
         self.assertEqual((aw["porta"], aw["ativa"], aw["ok"]), (None, True, None))
 
 
-class VncSecretsAndPins(unittest.TestCase):
-    def test_key_without_password_refuses_and_never_uses_ui_fallback(self):
-        ph = FakePhone()
-        g = make_guardian(ph, pw=None)
-        cyc(g, 0)
-        self.assertEqual(ph.inputs, [])
-        self.assertEqual(ph.taps.count((359, 949)), 0)
-        self.assertFalse([c for c in ph.calls if c[:3] == ["am", "start", "-n"] and "droidvnc" in c[3]])
-        self.assertTrue(any("without a VNC password" in l for l in g.logs))
-
-    def test_no_key_uses_ui_and_warns_unprotected(self):
-        ph = FakePhone()
-        g = make_guardian(ph, key=None, allow_unprotected=True)
-        cyc(g, 0)
-        self.assertEqual(ph.taps.count((359, 949)), 1)
-        self.assertTrue(any("UNPROTECTED" in l for l in g.logs))
-
-    def test_script_has_password_and_validates(self):
-        sc = m.vnc_start_script(SECRET, 5900, "lo", PASSWORD)
-        self.assertIn("EXTRA_PASSWORD '%s'" % PASSWORD, sc)
-        self.assertNotIn("EXTRA_PASSWORD", m.vnc_start_script(SECRET, 5900, "lo"))
-        for bad in ("short", "toolongpass", "bad'pass;", "Zx9 Qp2L"):
-            with self.assertRaises(ValueError):
-                m.vnc_start_script(SECRET, 5900, "lo", bad)
-
-    def test_read_password(self):
-        with tempfile.TemporaryDirectory() as d:
-            p = os.path.join(d, "pw")
-            for content, want in ((PASSWORD + "\n", PASSWORD), ("short", None), ("has space1", None), ("", None)):
-                with open(p, "w") as f:
-                    f.write(content)
-                self.assertEqual(m.read_password(p), want)
-            self.assertIsNone(m.read_password(os.path.join(d, "missing")))
-
+class SigningPins(unittest.TestCase):
     def test_signature_parse_and_tofu_pins(self):
         t = "signatures=PackageSignatures{4f1 version:3, signatures:[B7C3, a1f0], past signatures:[]}"
         self.assertEqual(m.parse_pkg_signature(t), "a1f0,b7c3")
@@ -953,28 +684,26 @@ class VncSecretsAndPins(unittest.TestCase):
             self.assertEqual(m.Pins(path).check("p", "bb"), "mismatch")
             self.assertEqual(pins.check("p", None), "unknown")
 
-    def test_changed_certificate_blocks_secrets_and_shizuku(self):
+    def test_changed_certificate_blocks_shizuku(self):
         with tempfile.TemporaryDirectory() as d:
             ph = FakePhone()
             g = make_guardian(ph, pins_file=os.path.join(d, "pins.json"))
             cyc(g, 0)                                    # first use: pinned, started
-            self.assertEqual(len(ph.inputs), 1)
             self.assertEqual(ph.shizuku_starts, 1)
-            self.assertTrue(any("pinned signing digest of %s" % m.PKG_VNC in l for l in g.logs))
+            self.assertTrue(any("pinned signing digest of %s" % m.PKG_SHIZUKU in l for l in g.logs))
             ph2 = FakePhone()
-            ph2.sigs = {m.PKG_VNC: "deadbeef", m.PKG_SHIZUKU: "deadbeef"}
+            ph2.sigs = {m.PKG_SHIZUKU: "deadbeef"}
             g2 = make_guardian(ph2, pins_file=os.path.join(d, "pins.json"))
             cyc(g2, 0)
-            self.assertEqual(ph2.inputs, [])
             self.assertEqual(getattr(ph2, "shizuku_starts", 0), 0)
-            self.assertEqual(len([l for l in g2.logs if "CHANGED" in l]), 2)
+            self.assertEqual(len([l for l in g2.logs if "CHANGED" in l]), 1)
 
     def test_unreadable_signature_refuses(self):
         ph = FakePhone()
-        ph.sigs = {m.PKG_VNC: ""}
+        ph.sigs = {m.PKG_SHIZUKU: ""}
         g = make_guardian(ph)
         cyc(g, 0)
-        self.assertEqual(ph.inputs, [])
+        self.assertEqual(getattr(ph, "shizuku_starts", 0), 0)
         self.assertTrue(any("cannot read the signing digest" in l for l in g.logs))
 
 
@@ -1045,8 +774,8 @@ class SsidGate(unittest.TestCase):
         ph.dialog = True
         orig = ph.__call__
 
-        def with_message(cmd, input_text=None, timeout=15):
-            r = orig(cmd, input_text, timeout)
+        def with_message(cmd, timeout=15):
+            r = orig(cmd, timeout)
             if len(cmd) > 4 and cmd[4].startswith("head -c"):
                 x = r[1].replace("</hierarchy>", '<node resource-id="android:id/message" text="rede foo" '
                                  'package="com.android.systemui" checked="false" bounds="[0,0][5,5]"/></hierarchy>')
@@ -1063,8 +792,8 @@ class SsidGate(unittest.TestCase):
         ph.dialog = True
         orig = ph.__call__
 
-        def wrapped(cmd, input_text=None, timeout=15):
-            r = orig(cmd, input_text, timeout)
+        def wrapped(cmd, timeout=15):
+            r = orig(cmd, timeout)
             if message is not None and len(cmd) > 4 and cmd[4].startswith("head -c"):
                 node = ('<node resource-id="android:id/message" text="%s" package="com.android.systemui" '
                         'checked="false" bounds="[0,0][5,5]"/>' % message)
@@ -1104,12 +833,12 @@ class SsidGate(unittest.TestCase):
         orig = ph.__call__
         calls = {"n": 0}
 
-        def moving(cmd, input_text=None, timeout=15):
+        def moving(cmd, timeout=15):
             if len(cmd) > 4 and cmd[4].startswith("dumpsys window"):
                 calls["n"] += 1
                 if calls["n"] >= 2:
                     ph.dialog = False        # a different window took focus meanwhile
-            return orig(cmd, input_text, timeout)
+            return orig(cmd, timeout)
         g = make_guardian(moving)
         cyc(g, 0)
         self.assertEqual(ph.taps, [])
@@ -1152,11 +881,11 @@ class WifiConfirmDialog(unittest.TestCase):
         # make the tap ineffective so the dialog stays
         orig = self.ph.__call__
 
-        def no_effect(cmd, input_text=None, timeout=15):
+        def no_effect(cmd, timeout=15):
             if len(cmd) > 5 and cmd[4:6] == ["input", "tap"]:
                 self.ph.taps.append((int(cmd[6]), int(cmd[7])))
                 return 0, ""
-            return orig(cmd, input_text, timeout)
+            return orig(cmd, timeout)
         g = make_guardian(no_effect)
         cyc(g, 0)
         n1 = len(self.ph.taps)
@@ -1279,7 +1008,6 @@ class GuardianPaths(unittest.TestCase):
                                            "ok": True, "ok_tailnet": False, "ativa": True})
         self.assertEqual(c["tailscale"]["ok"], True)
         self.assertEqual(c["ssh_termux"]["ok"], True)
-        self.assertEqual(c["vnc"], {"ok": True, "porta": 5900, "loopback": True})
         json.dumps(snap)
 
     def test_port_cleared_when_wireless_debugging_off(self):
@@ -1307,20 +1035,11 @@ class GuardianPaths(unittest.TestCase):
         self.assertFalse(c["usb"]["ok"])
         self.assertTrue(c["adb_sem_fio"]["ok"])
         self.assertTrue(c["ssh_termux"]["ok"])
-        self.assertIsNone(c["vnc"]["ok"])      # unknown without USB
 
     def test_ts_probe_off(self):
         ph = FakePhone()
         snap, _ = cyc(make_guardian(ph, ts_probe="off"), 0)
         self.assertIsNone(snap["caminhos"]["tailscale"]["ok"])
-
-    def test_vnc_exposed_warning(self):
-        ph = FakePhone()
-        ph.ports = {5900: "*", 8022: "0.0.0.0"}
-        g = make_guardian(ph, repair=False)
-        snap, _ = cyc(g, 0)
-        self.assertFalse(snap["caminhos"]["vnc"]["loopback"])
-        self.assertTrue(any("non-loopback" in l for l in g.logs))
 
     def test_seed_from_previous_state(self):
         g = make_guardian(FakePhone())
@@ -1333,19 +1052,19 @@ class GuardianPaths(unittest.TestCase):
 class TransitionsAndRecovery(unittest.TestCase):
     def test_logs_only_on_change(self):
         t = m.Transitions()
-        self.assertEqual(t.update("vnc", True), "path vnc: up")
-        self.assertIsNone(t.update("vnc", True))
-        self.assertEqual(t.update("vnc", False), "path vnc: down")
-        self.assertIsNone(t.update("vnc", False))
-        self.assertIsNone(t.update("vnc", None))
-        self.assertIsNone(t.update("vnc", False))      # unknown does not reset
-        self.assertEqual(t.update("vnc", True), "path vnc: up")
+        self.assertEqual(t.update("usb", True), "path usb: up")
+        self.assertIsNone(t.update("usb", True))
+        self.assertEqual(t.update("usb", False), "path usb: down")
+        self.assertIsNone(t.update("usb", False))
+        self.assertIsNone(t.update("usb", None))
+        self.assertIsNone(t.update("usb", False))      # unknown does not reset
+        self.assertEqual(t.update("usb", True), "path usb: up")
 
     def test_cycle_logs_transitions_once(self):
         ph = FakePhone()
         g = make_guardian(ph)
         _, l1 = cyc(g, 0)
-        cyc(g, 30)      # vnc/ssh come up after the first repairs
+        cyc(g, 30)      # ssh comes up after the first repairs
         _, l2 = cyc(g, 45)
         self.assertTrue(any(l.startswith("path usb: up") for l in l1))
         self.assertEqual([l for l in l2 if l.startswith("path ")], [])
@@ -1417,30 +1136,18 @@ class ProbesIO(unittest.TestCase):
         self.assertEqual(seen[0], ["ping", "-c1", "-W2", "1.2.3.4"])
         self.assertFalse(m.ping_probe("1.2.3.4", lambda c, timeout=0: (1, "")))
 
-    def test_config_defaults_and_credentials(self):
+    def test_config_defaults(self):
         c = m.guard_config(dict(TEST_ENV))
-        self.assertEqual((c["tailnet_ip"], c["ssh_port"], c["vnc_port"], c["vnc_iface"]),
-                         ("100.64.0.10", 8022, 5900, "lo"))
-        # nothing in the credentials dir and no credstore file on the test host: fails closed on the credstore path
-        self.assertEqual(c["key_file"], "/etc/credstore/atheron-s10.vnc-access-key")
-        self.assertEqual(c["pass_file"], "/etc/credstore/atheron-s10.vnc-password")
-        self.assertFalse(m.guard_config({"CREDENTIALS_DIRECTORY": "/run/credentials/x", "S10_REPAIR": "0"})["repair"])
-
-    def test_config_prefers_the_credentials_directory(self):
-        with tempfile.TemporaryDirectory() as d:
-            for name in ("vnc-access-key", "vnc-password"):
-                open(os.path.join(d, name), "w").close()
-            c = m.guard_config({"CREDENTIALS_DIRECTORY": d})
-        self.assertEqual(c["key_file"], os.path.join(d, "vnc-access-key"))
-        self.assertEqual(c["pass_file"], os.path.join(d, "vnc-password"))
-
-    def test_explicit_file_override_still_wins(self):
-        c = m.guard_config({"S10_VNC_KEY_FILE": "/x/k", "S10_VNC_PASSWORD_FILE": "/x/p"})
-        self.assertEqual((c["key_file"], c["pass_file"]), ("/x/k", "/x/p"))
+        self.assertEqual((c["tailnet_ip"], c["ssh_port"]), ("100.64.0.10", 8022))
+        self.assertFalse(m.guard_config({"S10_REPAIR": "0"})["repair"])
 
     def test_site_values_have_no_real_default(self):
         c = m.guard_config({})
         self.assertEqual((c["tailnet_ip"], c["home_ssid"], c["home_bssid"], c["mdns_serial"]), ("", "", "", ""))
+
+    def test_default_run(self):
+        self.assertEqual(m.default_run(["echo", "olá"]), (0, "olá\n"))
+        self.assertEqual(m.default_run(["/nonexistent-bin"])[0], 255)
 
     def test_main_refuses_without_tailnet_ip(self):
         old = dict(os.environ)
@@ -1450,12 +1157,6 @@ class ProbesIO(unittest.TestCase):
         finally:
             os.environ.clear()
             os.environ.update(old)
-
-    def test_default_run_passes_stdin(self):
-        rc, out = m.default_run(["cat"], input_text="olá")
-        self.assertEqual((rc, out), (0, "olá"))
-        self.assertEqual(m.default_run(["/nonexistent-bin"])[0], 255)
-
 
 class FocusAfterRebootTest(unittest.TestCase):
     """Live (16/11/2026): after a reboot mCurrentFocus was null while the Wi-Fi debugging dialog was the resumed activity."""
@@ -1487,78 +1188,6 @@ class DialogSsidQuotedTest(unittest.TestCase):
     def test_source_uses_quote_strip(self):
         src = open(os.path.join(HERE, "..", "cerberus-s10")).read()
         self.assertIn("ln.strip().strip('\"')", src)
-
-
-class CredentialPath(unittest.TestCase):
-    """Where a VNC secret is read from: $CREDENTIALS_DIRECTORY/<id>, then /etc/credstore/atheron-s10.<id>. Nothing else."""
-    ID = "vnc-password"
-    NAME = "atheron-s10.vnc-password"
-
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.cred = os.path.join(self._tmp.name, "cred")
-        self.store = os.path.join(self._tmp.name, "store")
-        self.old = os.path.join(self._tmp.name, "old")
-        for d in (self.cred, self.store, self.old):
-            os.mkdir(d)
-
-    def touch(self, *parts):
-        with open(os.path.join(*parts), "w") as f:
-            f.write("x\n")
-
-    def path(self, env=None):
-        return m.credential_path(self.ID, env if env is not None else {"CREDENTIALS_DIRECTORY": self.cred}, self.store)
-
-    def test_only_the_credential(self):
-        self.touch(self.cred, self.ID)
-        self.assertEqual(self.path(), os.path.join(self.cred, self.ID))
-
-    def test_only_the_credstore(self):
-        self.touch(self.store, self.NAME)
-        self.assertEqual(self.path(), os.path.join(self.store, self.NAME))
-
-    def test_credstore_without_credentials_directory(self):
-        self.touch(self.store, self.NAME)
-        self.assertEqual(self.path({}), os.path.join(self.store, self.NAME))
-
-    def test_credential_wins_over_credstore(self):
-        self.touch(self.cred, self.ID)
-        self.touch(self.store, self.NAME)
-        self.assertEqual(self.path(), os.path.join(self.cred, self.ID))
-
-    def test_neither_fails_closed_on_the_credstore_path(self):
-        p = self.path()
-        self.assertEqual(p, os.path.join(self.store, self.NAME))
-        self.assertIsNone(m.read_password(p))
-
-    def test_broken_link_fails_closed(self):
-        os.symlink(os.path.join(self.old, "gone"), os.path.join(self.store, self.NAME))
-        self.assertIsNone(m.read_password(self.path()))
-
-    def test_broken_credential_link_falls_to_the_credstore(self):
-        os.symlink(os.path.join(self.old, "gone"), os.path.join(self.cred, self.ID))
-        self.touch(self.store, self.NAME)
-        self.assertEqual(self.path(), os.path.join(self.store, self.NAME))
-
-    def test_the_old_directory_is_not_a_fallback(self):
-        self.touch(self.old, self.ID)
-        self.assertEqual(self.path({}), os.path.join(self.store, self.NAME))
-        self.assertIsNone(m.read_password(self.path({})))
-
-    def test_both_secrets_have_literal_credstore_names(self):
-        self.assertEqual(m.CREDSTORE_NAMES, {"vnc-access-key": "atheron-s10.vnc-access-key",
-                                             "vnc-password": "atheron-s10.vnc-password"})
-
-    def test_unknown_credential_id_is_refused(self):
-        with self.assertRaises(KeyError):
-            m.credential_path("other", {}, self.store)
-
-    def test_the_missing_password_message_names_only_the_secret(self):
-        acts = m.plan_repairs({"ports": {}, "vnc_key": "k" * 8, "vnc_password": None}, m.guard_config(dict(TEST_ENV)))
-        why = [a["why"] for a in acts if a["id"] == "vnc_nopass"][0]
-        self.assertIn("vnc-password", why)
-        self.assertNotIn("/etc/", why)
 
 
 if __name__ == "__main__":

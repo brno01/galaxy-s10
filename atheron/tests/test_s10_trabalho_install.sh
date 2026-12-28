@@ -49,10 +49,10 @@ ok "defaults: numeric uid of the work account; tcpip, VNC and sshd denied" "grep
 ok "sudoers: only restart/stop of the unit, for claude, 0440, validated" "grep -qx 'claude ALL=(root) NOPASSWD: /usr/bin/systemctl restart s10-trabalho-adb.service, /usr/bin/systemctl stop s10-trabalho-adb.service' '$R/etc/sudoers.d/s10-trabalho' && [ \"\$(stat -c %a '$R/etc/sudoers.d/s10-trabalho')\" = 440 ] && grep -q '^visudo -cf' '$CALLS'"
 ok "unit is not enabled nor started (window closed)" "! grep -qE 'systemctl (enable|start|restart)' '$CALLS' && grep -qx 'systemctl daemon-reload' '$CALLS'"
 # guardian ports come from its config; the owner's package list survives a reinstall
-mkdir -p "$R/etc/default"; printf 'S10_VNC_PORT=5901\nS10_SSH_PORT=8222\n' > "$R/etc/default/cerberus-s10"
+mkdir -p "$R/etc/default"; printf 'S10_SSH_PORT=8222\n' > "$R/etc/default/cerberus-s10"
 echo 'S10_TRABALHO_PACOTES="br.com.empresa"' >> "$R/etc/default/s10-trabalho"
 inst; rc=$?
-ok "deny list follows the guardian's ports" "grep -qx 'S10_TRABALHO_DENY_TCP=\"5555 5901 8222\"' '$R/etc/default/s10-trabalho'"
+ok "deny list follows the guardian's sshd port" "grep -qx 'S10_TRABALHO_DENY_TCP=\"5555 5900 8222\"' '$R/etc/default/s10-trabalho'"
 ok "package list kept across reinstalls" "grep -qx 'S10_TRABALHO_PACOTES=\"br.com.empresa\"' '$R/etc/default/s10-trabalho'"
 ok "idempotent: group and membership not redone" "[ $rc -eq 0 ] && ! grep -q groupadd '$CALLS' && ! grep -q usermod '$CALLS'"
 S10_WORK_USER=claude inst; rc=$?

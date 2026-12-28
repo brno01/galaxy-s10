@@ -1,16 +1,11 @@
 #!/bin/bash
 # Passo do USUÁRIO: instala o monitor/guardião do Galaxy S10 (adb por USB) no atheron (Debian).
-# Uso: bash user-step-s10.sh [--check|--undo|--vnc-key|--tunnel-key <arquivo.pub>|--dev-user[-undo] <usuário>]
+# Uso: bash user-step-s10.sh [--check|--undo|--tunnel-key <arquivo.pub>|--dev-user[-undo] <usuário>]
 #                                                                                          Detalhes: ../README.md
-#   (sem args)            instala o serviço, o usuário do túnel, a senha do VNC (aleatória, só se faltar) e a regra udev
-# Segredos do VNC (F3): moram SÓ no credstore (/etc/credstore/atheron-s10.vnc-{access-key,password}, root 0600). Este passo nunca
-# grava o caminho antigo (/etc/cerberus-s10/...), que vira link de compatibilidade criado por reorg/user-step-reorg-credstore.sh
-# (checkout do cerberus em /opt/atheron/src); enquanto o segredo estiver só no caminho antigo, como arquivo comum, ele RECUSA.
-#   --vnc-key             pede (entrada oculta) a "Chave de acesso da API de Intent" do droidVNC-NG e grava em
-#                         /etc/credstore/atheron-s10.vnc-access-key (0600), reiniciando o serviço
+#   (sem args)            instala o serviço, o usuário do túnel e a regra udev
 #   --tunnel-key <.pub>   autoriza uma chave pública do nomad para o usuário s10tunnel (só túnel + estado)
 #   --dev-user <usuário>  conta de desenvolvimento no atheron (ex.: claude): entra no grupo cerberus-s10 (adb do S10 pelo
-#                         socket) e ganha uma cópia 0600 da senha do VNC; --dev-user-undo <usuário> desfaz
+#                         socket); --dev-user-undo <usuário> desfaz
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 BIN=/usr/local/sbin/cerberus-s10
@@ -27,87 +22,12 @@ SHELLS=${S10_SHELLS:-/etc/shells}
 SVC_USER=cerberus-s10
 TUN_USER=s10tunnel
 STATE=/var/lib/cerberus-s10
-# sobrescrevíveis só para os testes (S10_ALLOW_NONROOT=1 pula root/chown/systemctl nos modos --vnc-key e --tunnel-key)
-OLDDIR=${S10_ETC:-/etc/cerberus-s10}                  # caminho antigo: só LIDO (detecção de segredo ainda não migrado), nunca escrito
-OLD_KEY=$OLDDIR/vnc-access-key
-OLD_PW=$OLDDIR/vnc-password
-CREDSTORE=${S10_CREDSTORE:-/etc/credstore}
-KEYFILE=$CREDSTORE/atheron-s10.vnc-access-key
-PWFILE=$CREDSTORE/atheron-s10.vnc-password
-REORG_CMD="no checkout do cerberus (/opt/atheron/src), como root: bash reorg/user-step-reorg-credstore.sh --apply --grupo g1b"
+# sobrescrevíveis só para os testes (S10_ALLOW_NONROOT=1 pula root/chown/systemctl no modo --tunnel-key)
 TUN_HOME=${S10_TUNNEL_HOME:-/home/$TUN_USER}
 NONROOT=${S10_ALLOW_NONROOT:-}
-KEY_RE='^[A-Za-z0-9._~-]{4,128}$'
 PUB_RE='^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/=]+( .*)?$'
 
 need_root() { [ "$(id -u)" -eq 0 ] || [ -n "$NONROOT" ] || { echo "rode como root"; exit 1; }; }
-
-# ---- segredos do VNC no credstore (F3) -------------------------------------------------------------------------------
-# o segredo existe só no caminho antigo, como arquivo comum (ainda não passou pelo passo do credstore)
-so_no_caminho_antigo() { [ ! -e "$2" ] && [ ! -L "$2" ] && [ -f "$1" ] && [ ! -L "$1" ]; }
-# o caminho antigo é um link (de compatibilidade) cujo alvo não existe e o credstore também não tem o arquivo
-link_quebrado_sem_credstore() { [ -L "$1" ] && [ ! -e "$1" ] && [ ! -e "$2" ] && [ ! -L "$2" ]; }
-# recusa (exit 1) se algum dos segredos pedidos está só no caminho antigo; $@ = pares "<id> <antigo> <credstore>"
-recusar_se_so_no_antigo() {
-    local id old new
-    while [ $# -ge 3 ]; do
-        id=$1 old=$2 new=$3; shift 3
-        if link_quebrado_sem_credstore "$old" "$new"; then
-            # regenerating here would silently change the secret: the credstore file must come back (or the link be handled) first
-            echo "recuso: o caminho antigo $old é um link quebrado e o credstore ($new) não existe (segredo $id); gerar outro mudaria o segredo em silêncio." >&2
-            echo "Recupere o arquivo do credstore (ou refaça o link/passo do credstore): $REORG_CMD" >&2
-            exit 1
-        fi
-        if so_no_caminho_antigo "$old" "$new"; then
-            echo "recuso: o segredo $id ainda está só em $old (arquivo comum); este passo só grava no credstore ($new)." >&2
-            echo "Passe-o antes para o credstore, $REORG_CMD" >&2
-            exit 1
-        fi
-    done
-}
-recusar_se_so_no_antigo_vnc() {
-    recusar_se_so_no_antigo vnc-access-key "$OLD_KEY" "$KEYFILE" vnc-password "$OLD_PW" "$PWFILE"
-}
-# o diretório do credstore: criado 0700 se faltar; se já existe, não pode ser gravável por grupo/outros
-garantir_credstore() {
-    [ -d "$CREDSTORE" ] || install -d -m 0700 "$CREDSTORE"
-    [ ! -L "$CREDSTORE" ] || { echo "$CREDSTORE é link simbólico: recuso" >&2; exit 1; }
-    [ $((8#$(stat -c %a "$CREDSTORE") & 8#022)) -eq 0 ] || { echo "$CREDSTORE é gravável por grupo/outros: recuso" >&2; exit 1; }
-}
-# grava stdin em $1 (um arquivo do credstore) com troca atômica: temporário criado DENTRO do credstore (umask 077), fsync,
-# rename, fsync do diretório. Nunca mexe no caminho antigo (um rename por cima dele trocaria o link de compatibilidade e
-# bifurcaria o segredo). Nada do valor é impresso.
-gravar_no_credstore() {
-    local dest=$1 tmp
-    [ ! -L "$dest" ] || { echo "$dest é link simbólico: recuso" >&2; exit 1; }
-    garantir_credstore
-    tmp=$(umask 077; mktemp "$CREDSTORE/.atheron-s10.XXXXXX")
-    if ! { cat > "$tmp" && chmod 600 "$tmp" && sync "$tmp" && mv -f "$tmp" "$dest" && sync "$CREDSTORE"; }; then
-        rm -f "$tmp"
-        echo "não consegui gravar $dest" >&2
-        exit 1
-    fi
-}
-# 8 caracteres (a autenticação VNC só usa 8); gerada aqui, vai só para o stdout do pipe
-gerar_senha() {
-    python3 -I -c 'import secrets, string; print("".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(8)))'
-}
-# senha do VNC (gerada só se faltar) e arquivo da chave de acesso (vazio, para o LoadCredential= da unit achar a fonte)
-provision_secrets() {
-    recusar_se_so_no_antigo_vnc
-    garantir_credstore
-    [ -e "$KEYFILE" ] || : | gravar_no_credstore "$KEYFILE"
-    [ -s "$PWFILE" ] || gerar_senha | gravar_no_credstore "$PWFILE"
-}
-# aviso (não bloqueia a gravação no credstore): caminho antigo virou arquivo comum ao lado do credstore = segredo bifurcado
-# $1 = id, $2 = antigo, $3 = credstore
-estado_do_caminho_antigo() {
-    if [ -L "$2" ]; then
-        if [ "$(readlink -f "$2")" = "$(readlink -f "$3")" ] && [ -e "$3" ]; then echo link
-        else echo outro-link; fi
-    elif [ -e "$2" ]; then echo comum
-    else echo ausente; fi
-}
 
 check() {
     local rc=0
@@ -141,27 +61,6 @@ check() {
     if systemctl is-active --quiet cerberus-s10; then ok "serviço ativo"; else bad "serviço inativo"; fi
     if command -v ping >/dev/null; then ok "ping (sonda do Tailscale)"; else bad "ping (apt install iputils-ping)"; fi
     if command -v avahi-browse >/dev/null; then ok "avahi-browse (fallback mDNS)"; else echo "aviso:  avahi-utils ausente (o guardião usa só 'adb mdns services')"; fi
-    # onde cada segredo mora (só caminhos e modos; nunca o valor)
-    local id old new what est
-    for id in vnc-password vnc-access-key; do
-        if [ "$id" = vnc-password ]; then old=$OLD_PW new=$PWFILE what="senha do VNC"; else old=$OLD_KEY new=$KEYFILE what="chave de acesso do droidVNC-NG"; fi
-        est=$(estado_do_caminho_antigo "$id" "$old" "$new")
-        if [ -s "$new" ]; then
-            ok "$what no credstore $new ($(stat -c %a "$new"), não exibida)"
-        elif [ "$est" = comum ]; then
-            bad "$what (credencial $id) só no caminho antigo $old, arquivo comum: rode antes $REORG_CMD"
-            continue
-        elif [ "$id" = vnc-password ]; then
-            bad "$new vazio/ausente (rode o instalador)"
-        else
-            echo "aviso:  $new vazio/ausente: o VNC só sobe pelo botão do app, SEM senha, até você rodar --vnc-key"
-        fi
-        case "$est" in
-        link) ok "caminho antigo $old é link de compatibilidade para o credstore (some com --retirar-links)" ;;
-        outro-link) bad "caminho antigo $old é um link que não leva a $new" ;;
-        comum) bad "caminho antigo $old é arquivo comum ao lado do credstore (credencial $id bifurcada): o credstore vale; confira com o reorg $REORG_CMD" ;;
-        esac
-    done
     if command -v ss >/dev/null; then
         local l
         l=$(ss -ltnH 'sport = :5037' 2>/dev/null || true)
@@ -197,22 +96,8 @@ reload_sshd() {
     systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
 }
 
-# the tests source the functions above (provision_secrets) without running a mode
-if [ "${S10_TEST_LIB:-}" = 1 ] && (return 0 2>/dev/null); then return 0; fi
-
 case "${1:-}" in
 --check) check; exit $? ;;
---vnc-key)
-    need_root
-    recusar_se_so_no_antigo vnc-access-key "$OLD_KEY" "$KEYFILE"
-    printf 'Chave de acesso da API de Intent do droidVNC-NG (copie do app; não aparece na tela): ' >&2
-    IFS= read -rs key || true
-    echo >&2
-    [[ "$key" =~ $KEY_RE ]] || { echo "chave inválida (4 a 128 caracteres de A-Za-z0-9._~-)" >&2; exit 1; }
-    printf '%s\n' "$key" | gravar_no_credstore "$KEYFILE"
-    [ -n "$NONROOT" ] || systemctl restart cerberus-s10
-    echo "chave gravada em $KEYFILE (0600). O guardião passa a iniciar o VNC com chave + senha."
-    exit 0 ;;
 --tunnel-key)
     need_root
     pub=${2:-}
@@ -245,33 +130,17 @@ case "${1:-}" in
     case "$dev" in
     ''|root|"$SVC_USER"|"$TUN_USER") echo "uso: $0 $1 <usuário de desenvolvimento> (não root, $SVC_USER nem $TUN_USER)"; exit 2 ;;
     esac
-    entry=$(getent passwd "$dev") || { echo "usuário '$dev' não existe"; exit 2; }
-    dev_home=$(printf '%s\n' "$entry" | cut -d: -f6)
-    dev_pw=$dev_home/.config/s10/vnc-password
+    getent passwd "$dev" >/dev/null || { echo "usuário '$dev' não existe"; exit 2; }
     member=0
     id -nG "$dev" | tr ' ' '\n' | grep -qx "$SVC_USER" && member=1
-    # everything inside the account's home is done AS the account: root never follows a path it controls (a planted
-    # symlink would otherwise make root overwrite any file)
-    as_dev() { "${S10_RUNUSER:-runuser}" -u "$dev" -- "$@"; }
     if [ "$1" = --dev-user-undo ]; then
         [ "$member" -eq 1 ] && gpasswd -d "$dev" "$SVC_USER"
-        as_dev rm -f "$dev_pw"
-        echo "$dev fora do grupo $SVC_USER e sem a cópia da senha do VNC (vale no próximo login)."
+        echo "$dev fora do grupo $SVC_USER (vale no próximo login)."
         exit 0
     fi
-    recusar_se_so_no_antigo vnc-password "$OLD_PW" "$PWFILE"
     # the group opens /run/cerberus-s10 (adb socket, estado.json): full adb control of the S10 for this account
     [ "$member" -eq 1 ] || usermod -aG "$SVC_USER" "$dev"
-    if [ -s "$PWFILE" ]; then
-        # root reads the password file and hands it over on stdin; the account writes its own copy
-        # shellcheck disable=SC2016  # $1/$d expand in the account's sh, not here
-        as_dev sh -c 'umask 077; d=$1; mkdir -p "$d" && chmod 700 "$d" && cat > "$d/vnc-password.tmp" &&
-            chmod 600 "$d/vnc-password.tmp" && mv -f "$d/vnc-password.tmp" "$d/vnc-password"' sh "$dev_home/.config/s10" < "$PWFILE"
-        pw_note="senha do VNC copiada para $dev_pw (0600)"
-    else
-        pw_note="sem senha do VNC em $PWFILE: a aba do VS Code vai pedir a senha"
-    fi
-    echo "$dev no grupo $SVC_USER (adb do S10 pelo socket); $pw_note."
+    echo "$dev no grupo $SVC_USER (adb do S10 pelo socket)."
     echo "O grupo novo só vale num login novo do $dev (feche e reabra as sessões; systemctl --user, tmux)."
     exit 0 ;;
 --undo)
@@ -294,10 +163,10 @@ case "${1:-}" in
     systemctl daemon-reload
     udevadm control --reload-rules
     udevadm trigger --subsystem-match=usb --attr-match=idVendor=04e8 || true
-    echo "removido. Mantidos de propósito: usuários $SVC_USER e $TUN_USER, $STATE (chave adb, pins), os segredos do VNC no credstore ($CREDSTORE/atheron-s10.vnc-*) e $TUN_HOME/.ssh; apague à mão se quiser."
+    echo "removido. Mantidos de propósito: usuários $SVC_USER e $TUN_USER, $STATE (chave adb, pins) e $TUN_HOME/.ssh; apague à mão se quiser."
     exit 0 ;;
 "") ;;
-*) echo "uso: $0 [--check|--undo|--vnc-key|--tunnel-key <arquivo.pub>]"; exit 2 ;;
+*) echo "uso: $0 [--check|--undo|--tunnel-key <arquivo.pub>|--dev-user[-undo] <usuário>]"; exit 2 ;;
 esac
 
 need_root
@@ -323,8 +192,6 @@ gpasswd -d "$SVC_USER" plugdev >/dev/null 2>&1 || true
 id "$TUN_USER" >/dev/null 2>&1 || useradd -r -m -d "$TUN_HOME" -s /bin/sh -g "$SVC_USER" "$TUN_USER"
 usermod -p '*' "$TUN_USER"
 install -d -m 0700 -o "$TUN_USER" -g "$SVC_USER" "$TUN_HOME/.ssh"
-# 3b) segredos do droidVNC-NG: só no credstore (root 0600); a unit os repassa por LoadCredential
-provision_secrets
 # 4) cópia de segurança (uma vez) do que existir
 for f in "$UNIT" "$RULE" "$DROPIN" "$DEFAULTS"; do
     [ -f "$f" ] && [ ! -f "$f.antes-s10" ] && cp -a "$f" "$f.antes-s10"
@@ -369,9 +236,6 @@ systemctl enable --now cerberus-s10
 systemctl restart cerberus-s10
 sleep 8
 check || true
-echo "ligado. Próximos passos do dono, nesta ordem:"
-echo "  1) bash $0 --vnc-key                      (cola a chave de acesso do droidVNC-NG)"
-echo "  2) bash $0 --tunnel-key <nomad.pub>       (autoriza o nomad no usuário $TUN_USER)"
-echo "  3) no nomad: s10 setup-vnc                (busca a senha do VNC)"
+echo "ligado. Próximo passo do dono: bash $0 --tunnel-key <nomad.pub>   (autoriza o nomad no usuário $TUN_USER)"
 echo "Se o estado for 'unauthorized': aceite a chave RSA no S10 (scrcpy) e marque 'Sempre permitir'."
 echo "Desfazer: bash $0 --undo"
