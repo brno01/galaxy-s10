@@ -1,6 +1,31 @@
-# S10 por adb dentro dos contêineres do anvil (etapa 2)
+# S10 por adb dentro dos contêineres do anvil
 
-A etapa 1 (tela, `anvil-s10.service`, socket `/run/anvil-s10/adb.sock`) precisa estar instalada.
+O `install.sh` instala o servidor adb do S10 no anvil (`anvil-s10.service`, USB, só no socket
+`/run/anvil-s10/adb.sock`) e as portas dos contêineres. O usuário de sistema `anvil-s10` precisa existir.
+
+## Tela no Windows (scrcpy)
+
+A tela é o scrcpy, pelo adb do contêiner pessoal e pelo mesmo SSH do VS Code, sem porta nova na rede:
+
+```
+nomad: scrcpy ── ssh -L 15037 e 27183 ──> anvil-dev-personal 127.0.0.1:5037 ──> gate ──> adb do anvil ──USB──> S10
+```
+
+Uma vez, no PowerShell do nomad:
+
+```powershell
+winget install --id Genymobile.scrcpy -e
+New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\s10" | Out-Null
+scp claude@anvil-dev-personal:development/worktrees/galaxy-s10-adb/windows/s10-tela.ps1 "$env:LOCALAPPDATA\s10\s10-tela.ps1"
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\s10\s10-tela.ps1" -Atalhos
+```
+
+O `-Atalhos` cria "S10 tela" na área de trabalho e no menu Iniciar (Ctrl+Alt+S). `-Rapido` serve para rede ruim e
+`-Maquina <apelido>` para outro apelido SSH.
+
+O VNC (droidVNC-NG no celular, noVNC e `tailscale serve` no anvil) foi desligado em 2026-12-28. Ele tinha dois
+problemas: o adb rodava dentro do serviço da tela e caía junto quando o VNC voltava sem senha, e o app voltava sem
+senha a cada reinício do celular. O que se perdeu: a tela no navegador, e a tela quando o USB ou o anvil estão fora.
 
 ## Como funciona
 
@@ -24,7 +49,7 @@ contêiner (adb, Flutter, IDE)          host anvil
 | clubpetro | 15038 | a lista do intermediário (`atheron/s10-trabalho-adb`) | todo o resto, e as portas 5555, 5900 e 8022 do aparelho |
 
 O que o personal não pode é o que faria o servidor **no host** abrir conexão ou porta (um `reverse` alcançaria o
-`localhost` do anvil) ou derrubaria o servidor da tela.
+`localhost` do anvil) ou derrubaria o servidor adb.
 
 ## Passo 50 do bootstrap: precisa mudar
 
@@ -49,7 +74,7 @@ CONF=/root/anvil.conf            # o --config que você usa no bootstrap
 d=/root/anvil-s10-adb
 rm -rf "$d"; install -d -m 700 "$d"
 incus file pull --project personal anvil-dev-personal/home/claude/.cache/anvil-tmp/anvil-s10-adb.tar.gz "$d/pkg.tar.gz"
-echo "c3095dd1dac7701e3e4496781d4b5c8d879bab92b6ab99d066fa1bce7dc2ebbf  $d/pkg.tar.gz" | sha256sum -c
+echo "23e3a2172927124b9ec5e6fd1d285d763011dbce93bf28fd1cbacaea6717befd  $d/pkg.tar.gz" | sha256sum -c
 tar -xzf "$d/pkg.tar.gz" -C "$d" --no-same-owner
 
 # 1. passo 50: patch na cópia root
@@ -103,8 +128,8 @@ ficar: sem arquivo em `host-access.d`, as regras são as de antes.
 - Todo processo do contêiner (inclusive agentes e contêineres aninhados) alcança o aparelho com o papel dele.
 - Os dois papéis usam o mesmo celular: o clubpetro lê `logcat` e tira captura de tela do que estiver aberto, e um app
   instalado é um programa real, com rede.
-- Depois de reiniciar o S10, se a etapa 1 parar por VNC sem senha, o adb para junto (`install.sh --set-vnc-password`
-  na pasta `anvil/` da etapa 1).
+- A tela depende do USB e do anvil. Sem eles resta o sshd do Termux, sem tela.
+- Reaplicar o `install.sh` com a unit do adb mudada reinicia o adb: derruba o scrcpy e o `flutter run` abertos.
 
 ## Testes
 

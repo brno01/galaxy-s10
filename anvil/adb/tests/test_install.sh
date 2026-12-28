@@ -18,7 +18,6 @@ new_root() {
   rm -rf -- "$ROOT" "$BIN" "$CALLS"
   mkdir -p "$ROOT/etc/anvil" "$ROOT/etc/systemd/system" "$BIN"
   : >"$CALLS"
-  : >"$ROOT/etc/systemd/system/anvil-s10.service"
   cat >"$ROOT/etc/anvil/isolation.expected" <<'E'
 table inet anvil_host
 rule input iifname=tailscale0;tcp.dport=8443;accept
@@ -28,6 +27,10 @@ E
   cat >"$BIN/systemctl" <<E
 #!/bin/sh
 echo "systemctl \$*" >>"$CALLS"
+E
+  cat >"$BIN/udevadm" <<E
+#!/bin/sh
+echo "udevadm \$*" >>"$CALLS"
 E
   cat >"$BIN/getent" <<'E'
 #!/bin/sh
@@ -84,10 +87,21 @@ has "$calls" "systemctl enable anvil-s10-adb-personal.service" "enable"
 has "$calls" "systemctl restart anvil-s10-adb-clubpetro.service" "start"
 has "$OUT" "step 50" "tells that the firewall still has to be reapplied"
 
-echo "-- the stage 1 adb server is cut from the network"
+echo "-- the adb server is a service of its own: no VNC, no secrets"
+server=$(text /etc/systemd/system/anvil-s10.service)
+has "$server" "ExecStart=/usr/bin/adb -L localfilesystem:/run/anvil-s10/adb.sock nodaemon server" "only adb, on the unix socket"
+has "$server" "User=anvil-s10" "no root"
+has "$server" "Environment=HOME=/var/lib/anvil-s10" "keeps the key the phone already authorized"
+has "$server" "Restart=always" "comes back by itself"
+for word in vnc LoadCredential RestartPreventExitStatus; do hasnt "${server,,}" "${word,,}" "no $word in the adb server"; done
+has "$(text /etc/udev/rules.d/51-anvil-s10.rules)" 'GROUP="anvil-s10"' "only the service opens the USB node"
+has "$calls" "systemctl enable anvil-s10.service" "starts at boot"
+has "$calls" "udevadm control --reload" "udev reads the rule"
+
+echo "-- the adb server is cut from the network"
 dropin=/etc/systemd/system/anvil-s10.service.d/50-adb-door.conf
 has "$(text $dropin)" "IPAddressDeny=any" "no network for the adb server"
-has "$(text $dropin)" "IPAddressAllow=localhost" "noVNC on loopback keeps working"
+has "$(text $dropin)" "IPAddressAllow=localhost" "loopback only"
 has "$calls" "systemctl restart anvil-s10.service" "restarted to take it"
 
 echo "-- the installed gate runs from its installed location"
@@ -122,11 +136,12 @@ for f in /etc/anvil/host-access.d/anvil-s10-adb.conf /etc/anvil/s10-adb-personal
   if [ ! -e "$ROOT$f" ]; then ok; else ko "removed $f"; fi
 done
 has "$(cat "$CALLS")" "systemctl disable --now anvil-s10-adb-personal.service" "stopped"
-if [ -e "$ROOT/etc/systemd/system/anvil-s10.service" ]; then ok; else ko "stage 1 is not touched"; fi
+if [ -e "$ROOT/etc/systemd/system/anvil-s10.service" ]; then ok; else ko "undo keeps the adb server"; fi
 
 echo "-- preconditions"
-new_root; rm "$ROOT/etc/systemd/system/anvil-s10.service"
-run; rc_is 78 "stage 1 missing"
+new_root; printf '#!/bin/sh\nexit 2\n' >"$BIN/getent"
+run; rc_is 78 "user anvil-s10 missing"
+has "$OUT" "useradd" "tells how to create the user"
 new_root; rm "$ROOT/etc/anvil/isolation.expected"
 run; rc_is 78 "no firewall description"
 new_root; sed -i '/anvil-clubpetro/d' "$ROOT/etc/anvil/isolation.expected"

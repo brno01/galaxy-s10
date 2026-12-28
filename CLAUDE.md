@@ -27,6 +27,7 @@ Python 3 só stdlib (atheron = Debian, python3.13), bash, sh do Termux. Sem gere
 | Testes da conta de trabalho | `python3 -I atheron/tests/test_s10_trabalho_adb.py; bash atheron/tests/test_s10_trabalho_install.sh` |
 | Conta de trabalho no S10 (USUÁRIO, root) | `bash atheron/user-step-s10-trabalho.sh` (`--check`, `--undo`) ou `windows/s10-apps.sh --trabalho`; janela: `s10-trabalho liga`, `desliga`, `status`, `log` |
 | Testar apps no S10 (USUÁRIO, Windows) | `windows/s10-apps.sh` (root no atheron + Windows), ver README.md, seção "Testar apps no S10" |
+| Testes do adb no anvil | `bash anvil/adb/tests/test_install.sh; bash anvil/adb/tests/test_pack.sh; bash anvil/adb/tests/test_setup.sh; python3 -B anvil/adb/tests/test_gate.py; python3 -B anvil/adb/tests/test_proxy.py` |
 | Instalar o wrapper (nomad) | `install -m755 nomad/s10 ~/.local/bin/s10; install -D -m600 nomad/s10.local.conf ~/.config/s10/config; install -m644 nomad/s10.desktop ~/.local/share/applications/` |
 
 ## Valores do site
@@ -43,6 +44,8 @@ IPs, MAC, SSID/BSSID, serial e usuário do Termux NÃO ficam no git: cada parte 
 
 - Resumo público: `public_summary()` publica `/run/cerberus-s10-publico/resumo.json` (0644) por LISTA PERMITIDA (sem IP/porta/serial); nunca copie/filtre o `estado.json` (privado, 0640) para ele. O formato é contrato do painel do Kindle (`versao: 1`).
 - Guardião: `cerberus-s10` repara o celular (read-then-write) e publica `caminhos` em estado.json; segredo do droidVNC-NG só via `LoadCredential` + stdin do `adb shell`, nunca argv/log. Drills em `docs/testes-de-falha.md`.
+
+- S10 no anvil (situação atual desde 12/2026; os itens do atheron acima descrevem o caminho antigo): `anvil/adb/install.sh` instala o `anvil-s10.service` (só o adb, socket unix) e os gates dos contêineres. A tela é scrcpy pelo `windows/s10-tela.ps1` (túnel SSH até o `127.0.0.1:5037` do contêiner pessoal). Não há mais VNC no anvil; não religue o droidVNC-NG. Ver `anvil/adb/README.md`.
 
 ## Convenções
 - Branch padrão: `master`. Trabalhe em branches de feature.

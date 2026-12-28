@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Host side (anvil, root): lets the two dev containers reach the S10's adb server through anvil-s10-gate.
-# Needs stage 1 (anvil-s10.service) and the step 50 patch (dotfiles-step50-host-access.patch).
+# Host side (anvil, root): the S10's adb server (anvil-s10.service, USB) and the doors that let the two dev containers
+# reach it (anvil-s10-gate). Needs the user anvil-s10 and the step 50 patch (dotfiles-step50-host-access.patch).
 #   install.sh            install / update (idempotent)
 #   install.sh --check    read only: exit 0 nothing pending, 10 pending
-#   install.sh --undo     remove what this script installed (stage 1 and the bootstrap are not touched)
+#   install.sh --undo     remove the doors (the adb server, its key and the bootstrap are not touched)
 # The container addresses come from /etc/anvil/isolation.expected, the gateways from the bridges.
 # Exit codes: 0 ok, 1 error, 10 pending (--check), 64 usage, 78 precondition missing.
 set -euo pipefail
@@ -44,8 +44,8 @@ fi
 
 preconditions() {
   local role
-  [ -f "$ROOT/etc/systemd/system/anvil-s10.service" ] || die 78 "anvil-s10.service is missing: install stage 1 first"
-  getent passwd anvil-s10 >/dev/null || die 78 "user anvil-s10 is missing: install stage 1 first"
+  getent passwd anvil-s10 >/dev/null || die 78 \
+    "user anvil-s10 is missing: useradd --system --user-group --home-dir /var/lib/anvil-s10 --shell /usr/sbin/nologin anvil-s10"
   [ -f "$EXPECTED" ] || die 78 "$EXPECTED is missing: run the bootstrap step 50 first"
   [ -f "$BROKER" ] || die 78 "$BROKER is missing: extract the whole package"
   for role in "${ROLES[@]}"; do
@@ -134,8 +134,67 @@ WantedBy=multi-user.target
 E
 }
 
-# The adb server of stage 1 runs outside the containers' firewall. It needs USB and loopback, never the network.
-stage1_dropin() {
+# The adb server alone, on a unix socket: the screen is scrcpy, which goes through the doors like any adb client.
+# HOME holds the RSA key the phone already authorized; losing it means accepting a new one on a broken display.
+server_unit() {
+  cat <<'E'
+# Managed by anvil-s10-adb.
+[Unit]
+Description=anvil: Galaxy S10 adb server (USB, unix socket only)
+After=local-fs.target
+
+[Service]
+User=anvil-s10
+Group=anvil-s10
+ExecStart=/usr/bin/adb -L localfilesystem:/run/anvil-s10/adb.sock nodaemon server
+Restart=always
+RestartSec=5
+KillMode=control-group
+Environment=HOME=/var/lib/anvil-s10
+Environment=ADB_MDNS=0
+StateDirectory=anvil-s10
+StateDirectoryMode=0700
+RuntimeDirectory=anvil-s10
+RuntimeDirectoryMode=0700
+UMask=0077
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# USB device nodes only; no PrivateDevices, adb needs /dev/bus/usb
+DevicePolicy=closed
+DeviceAllow=char-usb_device rw
+
+[Install]
+WantedBy=multi-user.target
+E
+}
+
+udev_rule() {
+  cat <<'E'
+# Samsung Galaxy S10 (04e8:6860, MTP+ADB): only the anvil-s10 service user may open the USB node.
+SUBSYSTEM=="usb", ATTR{idVendor}=="04e8", ATTR{idProduct}=="6860", MODE="0660", GROUP="anvil-s10"
+E
+}
+
+# The adb server runs outside the containers' firewall. It needs USB and loopback, never the network.
+server_dropin() {
   cat <<E
 # Managed by anvil-s10-adb.
 [Service]
@@ -180,9 +239,13 @@ main() {
   local role
   if [ "$MODE" = undo ]; then undo; return; fi
   preconditions
-  put "/etc/systemd/system/anvil-s10.service.d/50-adb-door.conf" 644 < <(stage1_dropin)
+  put "/etc/udev/rules.d/51-anvil-s10.rules" 644 < <(udev_rule)
+  if [ "$MODE" = apply ] && [ "$CHANGED" = 1 ]; then udevadm control --reload; fi
+  put "/etc/systemd/system/anvil-s10.service" 644 < <(server_unit)
+  put "/etc/systemd/system/anvil-s10.service.d/50-adb-door.conf" 644 < <(server_dropin)
   if [ "$MODE" = apply ] && [ "$CHANGED" = 1 ]; then
     systemctl daemon-reload
+    systemctl enable anvil-s10.service
     systemctl restart anvil-s10.service
   fi
   put "$LIB/anvil-s10-gate" 755 <"$HERE/anvil-s10-gate"
