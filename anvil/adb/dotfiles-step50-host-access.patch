@@ -1,0 +1,89 @@
+--- a/bootstrap/steps/50-nftables.sh
++++ b/bootstrap/steps/50-nftables.sh
+@@ -22,6 +22,8 @@
+ #           the fixed dev container IPs, each bound to its bridge AND its MAC. 8443 is also open to lo and tailscale0
+ #           and dropped for everyone else (the LAN included). SSH (22) only from the dev containers named in
+ #           --host-ssh-container (none by default), bound to bridge, IP and MAC like the API.
++#           Other host services for dev containers are DECLARED in /etc/anvil/host-access.d/*.conf, one "ROLE,PORT"
++#           per line: accepted from that role's --dev-container rows (bridge + IP + MAC), dropped for everyone else.
+ #   forward (through the host): replies; a bridge that is not one of the six is dropped (incusbr0, docker0...); the
+ #           reranker port only from the Hindsight containers; clubpetro -> the egress proxy; inside one bridge; then
+ #           a drop for EVERY ordered pair of environment bridges; then every bridge to tailscale0, the tailnet, all of
+@@ -62,6 +64,7 @@
+ EMERGENCY_FILE=/etc/anvil/nftables-emergency.nft
+ EXPECTED_FILE=/etc/anvil/isolation.expected
+ ISOLATION_BIN=/usr/local/sbin/anvil-isolation-test
++HOST_ACCESS_DIR=/etc/anvil/host-access.d
+ BEFORE_FILE=50-nftables.ruleset.before
+ PRIVATE_V4="10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16"
+ PRIVATE_V6="fc00::/7 fe80::/10"   # fc00::/7 holds the Tailscale ULA (fd7a:115c:a1e0::/48)
+@@ -71,6 +74,7 @@
+ SANDBOXES=(sbx_personal sbx_clubpetro)         # untrusted: the agent creates and configures what runs there
+ declare -A BRIDGE=()
+ DEV_ROWS=()
++HOST_ACCESS=()    # "role,port"
+ HINDSIGHT_ROWS=()
+ 
+ is_ipv4() { [[ $1 =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; }
+@@ -130,8 +134,45 @@
+   done
+ }
+ 
++# The files carry only a role and a port: the addresses always come from --dev-container, so a file cannot widen who
++# gets in. Ports stay below the ephemeral range (32768), or the drop would also eat replies to the host's own traffic.
++read_host_access() {
++  local dir=$ANVIL_ROOT_PREFIX$HOST_ACCESS_DIR file line role port extra
++  HOST_ACCESS=()
++  [ -d "$dir" ] || return 0
++  for file in "$dir"/*.conf; do
++    [ -e "$file" ] || continue
++    anvil_require_trusted_path "$file" "host access file"
++    while IFS= read -r line || [ -n "$line" ]; do
++      case "$line" in ''|'#'*) continue ;; esac
++      IFS=, read -r role port extra <<<"$line"
++      [ -z "${extra:-}" ] && [[ " ${ROLES[*]} " == *" $role "* ]] && [[ ${port:-} =~ ^[1-9][0-9]{3,4}$ ]] \
++        && [ "$port" -ge 1024 ] && [ "$port" -le 32767 ] \
++        || anvil_die_input "$file: a line is ROLE,PORT (ROLE one of ${ROLES[*]}; PORT 1024-32767), got: $line"
++      [ "$port" != "$ANVIL_INCUS_PORT" ] && [ "$port" != "$ANVIL_RERANKER_PORT" ] && [ "$port" != "$ANVIL_EGRESS_PROXY_PORT" ] \
++        || anvil_die_input "$file: port $port already has its own rules"
++      HOST_ACCESS+=("$role,$port")
++    done <"$file"
++  done
++}
++
+ add() { RULES+=("$1|$2"); }
+ 
++host_access_rules() {
++  local entry row role port ports=()
++  [ "${#HOST_ACCESS[@]}" -gt 0 ] || return 0
++  for entry in "${HOST_ACCESS[@]}"; do
++    IFS=, read -r role port <<<"$entry"
++    ports+=("$port")
++    for row in "${DEV_ROWS[@]}"; do
++      parse_container "$row"
++      [ "$ROW_ROLE" != "$role" ] \
++        || add input "iifname=${BRIDGE[$role]};ip.saddr=$ROW_IP;ether.saddr=$ROW_MAC;tcp.dport=$port;accept"
++    done
++  done
++  for port in $(printf '%s\n' "${ports[@]}" | sort -u); do add input "tcp.dport=$port;drop"; done
++}
++
+ build_rules() {
+   local row role all trusted x y src
+   RULES=()
+@@ -151,6 +192,7 @@
+     parse_container "$row"
+     add input "iifname=${BRIDGE[$ROW_ROLE]};ip.saddr=$ROW_IP;ether.saddr=$ROW_MAC;tcp.dport=22;accept"
+   done
++  host_access_rules
+   add input "iifname=$all;ct.state={established,related};accept"
+   add input "iifname=$all;udp.dport=$(join_sorted 53 67 547);accept"
+   add input "iifname=$all;tcp.dport=53;accept"
+@@ -328,6 +370,7 @@
+     anvil_require_trusted_path "$f" "bootstrap file"
+   done
+   anvil_plan_path "$ISOLATION_BIN"
++  read_host_access
+   build_rules
+   syntax_check
+   if [ "$ANVIL_MODE" != check ] && [ ! -e "$ANVIL_STATE_DIR/$BEFORE_FILE" ]; then

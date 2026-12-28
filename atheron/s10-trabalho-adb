@@ -21,6 +21,7 @@ import shlex
 import socket
 import struct
 import sys
+import urllib.parse
 
 PROTECTED = ("com.termux", "com.tailscale.ipn", "net.christianbeier.droidvnc_ng", "moe.shizuku.privileged.api")
 TMP = "/data/local/tmp"
@@ -38,7 +39,12 @@ PM_TARGETED = {"uninstall", "clear"}
 AM_SUB = {"start", "start-activity", "startservice", "start-service", "start-foreground-service", "force-stop",
           "kill", "broadcast"}
 AM_TARGETED = {"force-stop", "kill"}
-SIMPLE_CMDS = {"getprop", "echo", "date", "ps", "pidof", "id", "getenforce", "which"}
+SIMPLE_CMDS = {"getprop", "echo", "date", "pidof", "id", "getenforce", "which"}
+# the adb server reads these as the start of a longer serial ("usb:transport"), which shifts where the command begins
+SERIAL_QUALIFIERS = {"usb", "tcp", "udp", "product", "model", "device", "vsock"}
+# names in /data/local/tmp whose files the owner's own tools run or trust (scrcpy server, guardian UI dump)
+OWNER_TMP = ("scrcpy", "cerberus-", "anvil-")
+LOCAL_SOCKETS = re.compile(r"localabstract:(scrcpy|flutter)[A-Za-z0-9_.-]{0,80}")
 # read-only dumps; battery/deviceidle/usb/notification/wifi/connectivity change state or read other apps' data
 DUMPSYS_OK = {"package", "meminfo", "gfxinfo", "cpuinfo", "activity", "window", "display", "SurfaceFlinger",
               "procstats", "batterystats", "input"}
@@ -68,8 +74,15 @@ def config(env):
             "upstream": env.get("S10_ADB_SOCKET", "/run/cerberus-s10/adb.sock")}
 
 
+def decoded(token):
+    """The token with percent encoding undone, as Android does when it parses an intent URI."""
+    while (plain := urllib.parse.unquote(token)) != token:
+        token = plain
+    return token
+
+
 def mentions_protected(tokens):
-    return any(p in t for t in tokens for p in PROTECTED)
+    return any(p in decoded(t) for t in tokens for p in PROTECTED)
 
 
 def in_tmp(path, allow_dir=True):
@@ -77,6 +90,32 @@ def in_tmp(path, allow_dir=True):
         return False
     p = posixpath.normpath(path)
     return (allow_dir and p == TMP) or p.startswith(TMP + "/")
+
+
+def only_package(args):
+    """The one package of a destructive pm/am command: options first, then a single operand. None otherwise,
+    because Android acts on the first operand and anything after it could hide the real target."""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        if args[i] == "-k":
+            i += 1
+        elif args[i] == "--user" and i + 1 < len(args) and re.fullmatch(r"\d{1,3}|current", args[i + 1]):
+            i += 2
+        else:
+            return None
+    return args[i] if len(args) - i == 1 else None
+
+
+def grants_permissions(args):
+    return any(a in ("-g", "--grant-runtime-permissions") for a in args)
+
+
+def writable_tmp(path):
+    """A file under /data/local/tmp that no tool of the owner runs or reads."""
+    if not in_tmp(path, allow_dir=False):
+        return False
+    first = posixpath.normpath(path)[len(TMP) + 1:].split("/", 1)[0]
+    return not first.startswith(OWNER_TMP)
 
 
 def target_ok(pkg, cfg):
@@ -140,7 +179,7 @@ def split_safe(cmd):
         raise ValueError("mais de um redirecionamento")
     if REDIR in words:
         k = words.index(REDIR)
-        if k != len(words) - 2 or not in_tmp(words[-1], allow_dir=False):
+        if k != len(words) - 2 or not writable_tmp(words[-1]):
             raise ValueError("redirecionamento só para um arquivo em %s, no fim do comando" % TMP)
         redirect, words = words[-1], words[:k]
     if not words:
@@ -170,6 +209,8 @@ def check_tokens(t, cfg=None, depth=0):
     c, args = t[0], t[1:]
     if c in SIMPLE_CMDS:
         return None
+    if c == "ps":
+        return None if args in ([], ["-A"]) else "ps só sem opções ou com -A (as linhas de comando têm segredos)"
     if c == "logcat":
         return check_logcat(args)
     if c == "ls":
@@ -184,7 +225,9 @@ def check_tokens(t, cfg=None, depth=0):
             return "pm %s não está na lista" % (sub[0] if sub else "")
         if mentions_protected(sub):
             return "pacote protegido"
-        if sub[0] in PM_TARGETED and not target_ok(sub[-1], cfg):
+        if grants_permissions(sub[1:]):
+            return "pm install -g concederia todas as permissões do APK"
+        if sub[0] in PM_TARGETED and not target_ok(only_package(sub[1:]), cfg):
             return "pm %s só em pacotes de trabalho (não do sistema)" % sub[0]
         return None
     if c == "am" or (c == "cmd" and args[:1] == ["activity"]):
@@ -193,7 +236,7 @@ def check_tokens(t, cfg=None, depth=0):
             return "am %s não está na lista" % (sub[0] if sub else "")
         if mentions_protected(sub):
             return "pacote protegido"
-        if sub[0] in AM_TARGETED and not target_ok(sub[-1], cfg):
+        if sub[0] in AM_TARGETED and not target_ok(only_package(sub[1:]), cfg):
             return "am %s só em pacotes de trabalho (não do sistema)" % sub[0]
         return None
     if c == "settings":
@@ -210,12 +253,13 @@ def check_tokens(t, cfg=None, depth=0):
             if c == "chmod" and re.fullmatch(r"[0-7]{3,4}|[ugoa]*[-+=][rwx]+", a):
                 continue
             paths.append(a)
-        if not paths or not all(in_tmp(p, allow_dir=(c == "cat")) for p in paths):
+        allowed = (lambda p: in_tmp(p)) if c == "cat" else writable_tmp
+        if not paths or not all(allowed(p) for p in paths):
             return "%s só em arquivos dentro de %s" % (c, TMP)
         return None
     if c == "screencap":
         files = [a for a in args if a != "-p"]
-        if len(files) > 1 or not all(in_tmp(f, allow_dir=False) for f in files):
+        if len(files) > 1 or not all(writable_tmp(f) for f in files):
             return "screencap só para a saída ou um arquivo em %s" % TMP
         return None
     if c == "screenrecord":
@@ -229,11 +273,11 @@ def check_tokens(t, cfg=None, depth=0):
             else:
                 files.append(args[i])
                 i += 1
-        if len(files) != 1 or not in_tmp(files[0], allow_dir=False):
+        if len(files) != 1 or not writable_tmp(files[0]):
             return "screenrecord só para um arquivo em %s" % TMP
         return None
     if c == "uiautomator":
-        if args[:1] != ["dump"] or not all(in_tmp(a, allow_dir=False) or a in ("--compressed", "/dev/tty") for a in args[1:]):
+        if args[:1] != ["dump"] or not all(writable_tmp(a) or a in ("--compressed", "/dev/tty") for a in args[1:]):
             return "uiautomator só dump"
         return None
     if c == "monkey":
@@ -282,7 +326,10 @@ def split_host(req):
     m = re.fullmatch(r"host-serial:([A-Za-z0-9._-]{1,64}):(.+)", req, re.S) or \
         re.fullmatch(r"host-transport-id:(\d{1,20}):(.+)", req, re.S)
     if m:
-        return m.group(2)
+        serial, cmd = m.groups()
+        if (req.startswith("host-serial:") and serial in SERIAL_QUALIFIERS) or cmd.startswith(("transport", "tport")):
+            return "?invalid"
+        return cmd
     if req.startswith("host-"):
         return "?invalid"
     return None
@@ -304,8 +351,11 @@ def check_forward(spec, deny_tcp):
 def check_phone_socket(spec, deny_tcp):
     m = re.fullmatch(r"tcp:(\d{1,5})", spec)
     if m:
-        return "porta %s do celular é do guardião" % m.group(1) if int(m.group(1)) in deny_tcp else None
-    if re.fullmatch(r"localabstract:[A-Za-z0-9._@-]{1,100}", spec) or re.fullmatch(r"jdwp:\d{1,7}", spec):
+        port = int(m.group(1))
+        if not 1 <= port <= 65535:
+            return "porta %d não existe" % port
+        return "porta %d do celular é do guardião" % port if port in deny_tcp else None
+    if LOCAL_SOCKETS.fullmatch(spec) or re.fullmatch(r"jdwp:\d{1,7}", spec):
         return None
     return "socket do celular %r não permitido" % spec
 
@@ -339,7 +389,9 @@ def decide(req, cfg):
         if args[:2] == ["settings", "get"]:
             return True, "settings get", "pipe"
         if args[:1] == ["package"] and len(args) > 1 and args[1] in PM_SUB and not mentions_protected(args):
-            if args[1] in PM_TARGETED and not target_ok(args[-1], cfg):
+            if grants_permissions(args[2:]):
+                return False, "install -g concederia todas as permissões do APK", "pipe"
+            if args[1] in PM_TARGETED and not target_ok(only_package(args[2:]), cfg):
                 return False, "package %s só em pacotes de trabalho" % args[1], "pipe"
             return True, "package %s" % args[1], "pipe"
         return False, "abb %s não permitido" % " ".join(args[:2]), "pipe"
@@ -420,7 +472,8 @@ class SyncFilter:
                     if not regular_mode(parse_mode(mode)):
                         self.refused = ident
                         return out, "sync: só arquivos comuns (modo %r)" % mode
-                if "\0" in path or not in_tmp(path, allow_dir=ident not in (b"SEND", b"SND2")):
+                writes = ident in (b"SEND", b"SND2")
+                if "\0" in path or not (writable_tmp(path) if writes else in_tmp(path)):
                     self.refused = ident
                     return out, "sync: %s fora de %s" % (path, TMP)
                 out += self.buf[:8 + n]
@@ -510,19 +563,58 @@ async def pump(src, dst, filt=None, half_close=False, on_refuse=None):
             pass
 
 
-async def handle(reader, writer, cfg):
+def peer_uid(writer):
     sock = writer.get_extra_info("socket")
     try:
-        uid = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))[1]
+        return struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))[1]
     except OSError:
-        uid = -1
+        return -1
+
+
+RUNNING = set()
+
+
+def keep_alive():
+    """asyncio only keeps weak references to tasks: once the client half-closed, nothing else may refer to a handler
+    that is still waiting for the answer, and the garbage collector would drop it."""
+    task = asyncio.current_task()
+    RUNNING.add(task)
+    task.add_done_callback(RUNNING.discard)
+
+
+async def answer_only(reader, writer, up_r, up_w):
+    """A host service takes no more input: nothing else from the client reaches the server. Only the client's end of
+    stream is passed on, when it happens: the server closes on EOF, which would cut track-devices and wait-for."""
+    async def discard_until_eof():
+        try:
+            while await reader.read(65536):
+                pass
+        except (ConnectionError, OSError):
+            pass
+        if up_w.can_write_eof():
+            up_w.write_eof()
+
+    watcher = asyncio.create_task(discard_until_eof())
+    try:
+        await pump(up_r, writer)
+    finally:
+        watcher.cancel()
+
+
+async def handle(reader, writer, cfg):
+    """One client connection. cfg may replace how the client is identified ("identify", checked against "uids") and
+    the policy ("decide"): anvil/adb/anvil-s10-gate serves containers over TCP, identified by source address."""
+    keep_alive()
+    uid = cfg.get("identify", peer_uid)(writer)
+    policy = cfg.get("decide", decide)
+    name = cfg.get("name", "s10-trabalho")
     up_r = up_w = None
     counted = False
     try:
         if uid in cfg["uids"] and ACTIVE.get(uid, 0) >= cfg.get("max_conn", 32):
             log("RECUSADO uid=%s: limite de %s conexões" % (uid, cfg.get("max_conn", 32)))
             await read_request(reader)
-            fail(writer, "s10-trabalho: conexões demais")
+            fail(writer, "%s: conexões demais" % name)
             await writer.drain()
             return
         ACTIVE[uid] = ACTIVE.get(uid, 0) + 1
@@ -530,7 +622,7 @@ async def handle(reader, writer, cfg):
         if uid not in cfg["uids"]:
             log("RECUSADO uid=%s fora da lista" % uid)
             await read_request(reader)   # consume it: closing with unread data would reset before the FAIL arrives
-            fail(writer, "s10-trabalho: uid %s não autorizado" % uid)
+            fail(writer, "%s: uid %s não autorizado" % (name, uid))
             await writer.drain()
             return
         while True:
@@ -538,10 +630,10 @@ async def handle(reader, writer, cfg):
             if req is None:
                 return
             text = req.decode("latin-1")
-            ok, why, kind = decide(text, cfg)
+            ok, why, kind = policy(text, cfg)
             log("%s uid=%s %r — %s" % ("OK" if ok else "RECUSADO", uid, text[:200], why))
             if not ok:
-                fail(writer, "s10-trabalho: recusado: %s" % why)
+                fail(writer, "%s: recusado: %s" % (name, why))
                 await writer.drain()
                 return
             if up_w is None:
@@ -561,10 +653,7 @@ async def handle(reader, writer, cfg):
                 await writer.drain()
                 return
             if kind == "host":
-                # a host service takes no more input: nothing else from the client reaches the server
-                if up_w.can_write_eof():
-                    up_w.write_eof()
-                await pump(up_r, writer)
+                await answer_only(reader, writer, up_r, up_w)
                 return
             if kind == "sync":
                 # the refusal answers the client itself and ends both directions (the server must not see more)

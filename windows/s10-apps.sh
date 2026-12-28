@@ -1,4 +1,6 @@
 #!/bin/bash
+# LEGADO: monta o caminho do atheron (noVNC na 6080, s10tunnel). Com o S10 no anvil não rode este script: a tela é o
+# windows/s10-tela.ps1, que hoje aponta para o contêiner do anvil (README, "Tela no Windows (scrcpy)").
 # Testar apps no S10 a partir do atheron, no Windows (terminal MSYS2 UCRT64 ou Git Bash). Idempotente.
 #   1. chave ~/.ssh/s10-tela_ed25519 (túnel do scrcpy, usuário restrito s10tunnel)
 #   2. root@atheron (um ssh só):

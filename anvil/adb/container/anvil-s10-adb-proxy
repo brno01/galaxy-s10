@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""anvil-s10-adb-proxy: the S10's adb server, seen from a dev container as if it were local (127.0.0.1:5037).
+
+adb, Flutter, Gradle and the IDEs need no configuration. Everything goes to the gate on the anvil host, except
+`adb forward`: on the real server the listening port would open on the HOST, and Flutter looks for the Dart VM
+service on localhost INSIDE the container. So the forward commands are answered here: the port listens in the
+container and each connection becomes a `tcp:N` device stream through the gate.
+
+Not covered: `adb reverse` (the gate refuses it: it would connect to ports of the host, not of the container).
+Forwards are kept in memory and are lost when this process restarts, like with a restarted adb server.
+"""
+import argparse
+import asyncio
+import re
+import struct
+import sys
+
+FORWARD = re.compile(r"(?P<host>host|host-usb|host-local|host-transport-id:(?P<id>\d{1,20})|host-serial:(?P<serial>.+?))"
+                     r":(?P<command>forward:.*|killforward:.*|killforward-all|list-forward)\Z", re.S)
+SWITCH = re.compile(r"host:(transport[-:]|tport:)")
+MAX_FORWARDS = 128
+
+
+class AdbError(Exception):
+    """A request that failed; the text is shown to the adb client."""
+
+
+def frame(data):
+    return b"%04x" % len(data) + data
+
+
+async def read_frame(reader):
+    """One length-prefixed string, or None at a clean end of stream or on garbage."""
+    try:
+        size = await reader.readexactly(4)
+        if not re.fullmatch(rb"[0-9a-fA-F]{4}", size):
+            return None
+        return await reader.readexactly(int(size, 16))
+    except asyncio.IncompleteReadError:
+        return None
+
+
+async def copy(source, target):
+    try:
+        while data := await source.read(65536):
+            target.write(data)
+            await target.drain()
+        target.write_eof()   # half-close: `adb install` still waits for the answer after sending the APK
+    except (ConnectionError, OSError):
+        target.close()
+
+
+async def splice(a_reader, a_writer, b_reader, b_writer):
+    await asyncio.gather(copy(a_reader, b_writer), copy(b_reader, a_writer))
+
+
+class Proxy:
+    def __init__(self, host, port):
+        self.upstream = (host, port)
+        self.forwards = {}     # local port -> {"serial", "remote", "servers"}
+        self.running = set()
+
+    def keep_alive(self):
+        """asyncio only keeps weak references to tasks: once the client half-closed, nothing else may refer to a
+        handler that is still waiting for the answer, and the garbage collector would drop it."""
+        task = asyncio.current_task()
+        self.running.add(task)
+        task.add_done_callback(self.running.discard)
+
+    async def connect(self):
+        try:
+            return await asyncio.open_connection(*self.upstream)
+        except OSError as error:
+            raise AdbError("anvil-s10: cannot reach the host gate at %s:%d (%s)" % (*self.upstream, error.strerror))
+
+    async def ask(self, reader, writer, request):
+        """Send one request and require OKAY."""
+        writer.write(frame(request.encode("latin-1")))
+        await writer.drain()
+        status = await reader.readexactly(4)
+        if status != b"OKAY":
+            raise AdbError((await read_frame(reader) or b"refused").decode("utf-8", "replace"))
+
+    async def serial_of(self, selector):
+        """Serial of the device `selector` picks; fails like the server when there is no such device."""
+        reader, writer = await self.connect()
+        try:
+            await self.ask(reader, writer, selector + ":get-serialno")
+            return (await read_frame(reader) or b"").decode("latin-1")
+        finally:
+            writer.close()
+
+    async def handle(self, reader, writer):
+        self.keep_alive()
+        upstream = None
+        try:
+            selected = "host"
+            while (request := await read_frame(reader)) is not None:
+                text = request.decode("latin-1")
+                forward = FORWARD.match(text)
+                if forward:
+                    writer.write(await self.forward_command(forward, selected))
+                    return
+                if upstream is None:
+                    upstream = await self.connect()
+                upstream[1].write(frame(request))
+                await upstream[1].drain()
+                if not SWITCH.match(text):
+                    await splice(reader, writer, *upstream)
+                    return
+                status = await upstream[0].readexactly(4)
+                writer.write(status)
+                if status != b"OKAY":
+                    await copy(upstream[0], writer)
+                    return
+                selected = await self.selection(text, upstream[0], writer)
+                await writer.drain()
+        except AdbError as error:
+            writer.write(b"FAIL" + frame(str(error).encode("utf-8")[:1000]))
+        except (ConnectionError, OSError, asyncio.IncompleteReadError):
+            pass   # the client or the host went away: nothing left to answer
+        finally:
+            writer.close()
+            if upstream:
+                upstream[1].close()
+
+    async def selection(self, request, upstream, writer):
+        """The host prefix naming the device chosen by a transport switch (tport also answers its transport id)."""
+        transport_id = None
+        if request.startswith("host:tport:"):
+            answer = await upstream.readexactly(8)
+            writer.write(answer)
+            transport_id = struct.unpack("<Q", answer)[0]
+        for marker in ("host:tport:serial:", "host:transport:"):
+            if request.startswith(marker):
+                return "host-serial:" + request[len(marker):]
+        if request.startswith("host:transport-id:"):
+            return "host-transport-id:" + request[len("host:transport-id:"):]
+        return "host-transport-id:%d" % transport_id if transport_id is not None else "host"
+
+    async def forward_command(self, match, selected):
+        """The bytes a real server would answer: OKAY (connected), OKAY (done), and the port for tcp:0."""
+        command = match["command"]
+        if command == "list-forward":
+            lines = "".join("%s tcp:%d %s\n" % (entry["serial"], port, entry["remote"])
+                            for port, entry in sorted(self.forwards.items()))
+            return b"OKAY" + frame(lines.encode("latin-1"))
+        if command == "killforward-all":
+            await self.close()
+            return b"OKAYOKAY"
+        if command.startswith("killforward:"):
+            await self.remove(command[len("killforward:"):])
+            return b"OKAYOKAY"
+        host = match["host"] if match["serial"] or match["id"] else selected
+        port = await self.add(command[len("forward:"):], await self.serial_of(host))
+        return b"OKAYOKAY" + (frame(b"%d" % port) if port is not None else b"")
+
+    async def add(self, spec, serial):
+        """Returns the allocated port for tcp:0, None for an explicit one."""
+        norebind = spec.startswith("norebind:")
+        local, separator, remote = spec.removeprefix("norebind:").partition(";")
+        match = re.fullmatch(r"tcp:(\d{1,5})", local)
+        if not separator or not remote or not match or int(match[1]) > 65535:
+            raise AdbError("anvil-s10: forward needs tcp:PORT;REMOTE, got %r" % spec)
+        port = int(match[1])
+        if port in self.forwards:
+            if norebind:
+                raise AdbError("cannot rebind existing socket")
+            self.forwards[port].update(serial=serial, remote=remote)
+            return None
+        if len(self.forwards) >= MAX_FORWARDS:
+            raise AdbError("anvil-s10: too many forwards, run: adb forward --remove-all")
+        bound = await self.listen(port, serial, remote)
+        return bound if port == 0 else None
+
+    async def listen(self, port, serial, remote):
+        entry = {"serial": serial, "remote": remote, "servers": []}
+
+        async def connected(reader, writer):
+            await self.stream(entry, reader, writer)
+
+        try:
+            server = await asyncio.start_server(connected, "127.0.0.1", port)
+        except OSError as error:
+            raise AdbError("cannot bind listener tcp:%d: %s" % (port, error.strerror))
+        entry["servers"].append(server)
+        port = server.sockets[0].getsockname()[1]
+        try:   # "localhost" may resolve to ::1 first
+            entry["servers"].append(await asyncio.start_server(connected, "::1", port))
+        except OSError:
+            pass
+        self.forwards[port] = entry
+        return port
+
+    async def stream(self, entry, reader, writer):
+        self.keep_alive()
+        upstream = None
+        try:
+            upstream = await self.connect()
+            await self.ask(*upstream, "host:transport:" + entry["serial"])
+            await self.ask(*upstream, entry["remote"])
+            await splice(reader, writer, *upstream)
+        except AdbError as error:
+            print("anvil-s10-adb-proxy: %s: %s" % (entry["remote"], error), file=sys.stderr, flush=True)
+        except (ConnectionError, OSError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            writer.close()
+            if upstream:
+                upstream[1].close()
+
+    async def remove(self, local):
+        match = re.fullmatch(r"tcp:(\d{1,5})", local)
+        entry = self.forwards.pop(int(match[1]), None) if match else None
+        if entry is None:
+            raise AdbError("listener '%s' not found" % local)
+        for server in entry["servers"]:
+            server.close()
+
+    async def close(self):
+        for port in list(self.forwards):
+            await self.remove("tcp:%d" % port)
+
+
+async def serve(proxy, port):
+    servers = [await asyncio.start_server(proxy.handle, "127.0.0.1", port)]
+    try:
+        servers.append(await asyncio.start_server(proxy.handle, "::1", port))
+    except OSError:
+        pass
+    print("anvil-s10-adb-proxy: 127.0.0.1:%d -> %s:%d" % (port, *proxy.upstream), file=sys.stderr, flush=True)
+    await asyncio.gather(*(server.serve_forever() for server in servers))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--upstream", required=True, help="gate on the anvil host, ip:port")
+    parser.add_argument("--port", type=int, default=5037, help="local port (default: adb's 5037)")
+    args = parser.parse_args(argv)
+    host, _, port = args.upstream.rpartition(":")
+    if not host or not port.isdigit():
+        parser.error("--upstream is ip:port")
+    asyncio.run(serve(Proxy(host, int(port)), args.port))
+
+
+if __name__ == "__main__":
+    main()
