@@ -58,11 +58,18 @@ function PortOpen { $c = [Net.Sockets.TcpClient]::new(); try { $t = $c.ConnectAs
 $rc = Run @()
 ok 'normal run exits 0' { $rc -eq 0 }
 $ssh = (Calls | Where-Object { $_ -like 'ssh *' }) | Select-Object -First 1
-ok 'ssh: -N, batch, both forwards, tunnel host last' { $ssh -eq 'ssh -N -o ExitOnForwardFailure=yes -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:15037:/run/cerberus-s10/adb.sock -L 127.0.0.1:27183:127.0.0.1:27183 s10-tela-test' }
+ok 'ssh: -N, batch, both forwards, tunnel host last' { $ssh -eq 'ssh -N -o ExitOnForwardFailure=yes -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:15037:127.0.0.1:5037 -L 127.0.0.1:27183:127.0.0.1:27183 s10-tela-test' }
 $sc = @(Calls | Where-Object { $_ -like 'scrcpy *' })
-ok 'scrcpy once, via the tunnel port, forced forward, no audio, h265 first' { $sc.Count -eq 1 -and $sc[0] -like 'scrcpy port=15037 --force-adb-forward --no-audio --stay-awake --window-title=S10 --max-size=1440 --video-bit-rate=8M --max-fps=60 --video-codec=h265' }
+ok 'scrcpy once, via the tunnel port, forced forward, no audio, h265 first' { $sc.Count -eq 1 -and $sc[0] -like 'scrcpy port=15037 --force-adb-forward --port=27183 --no-audio --stay-awake --window-title=S10 --max-size=1440 --video-bit-rate=8M --max-fps=60 --video-codec=h265' }
 Start-Sleep -Milliseconds 500
 ok 'tunnel closed after scrcpy exits' { -not (PortOpen) }
+
+Remove-Item Env:S10_TUNNEL_HOST
+$rc = Run @()
+ok 'default machine: the dev container on the anvil' { @(Calls | Where-Object { $_ -like 'ssh * claude@anvil-dev-personal' }).Count -eq 1 }
+$rc = Run @('-Maquina', 'meu-apelido')
+ok '-Maquina: another ssh alias' { @(Calls | Where-Object { $_ -like 'ssh * meu-apelido' }).Count -eq 1 }
+$env:S10_TUNNEL_HOST = 's10-tela-test'
 
 $env:FAKE_RC_h265 = '1'
 $rc = Run @()
@@ -73,6 +80,14 @@ Remove-Item Env:FAKE_RC_h265
 $rc = Run @('-Rapido', '-Serial', 'ABC123', '-Extra', '--turn-screen-off')
 $sc = @(Calls | Where-Object { $_ -like 'scrcpy *' })
 ok '-Rapido: h264 only, smaller; -Serial and extra args passed' { $sc.Count -eq 1 -and $sc[0] -like '*--serial=ABC123 --max-size=1024 --video-bit-rate=4M --video-codec=h264 --turn-screen-off' }
+
+$env:S10_ATALHOS_SIMULAR = '1'
+$rc = Run @('-Atalhos', '-Maquina', 'meu-apelido')
+$out = @(Get-Content (Join-Path $T 'out'))
+ok '-Atalhos: Start Menu and desktop, nothing opened' { $rc -eq 0 -and -not (Calls) -and @($out | Where-Object { $_ -like '*S10 tela.lnk*' }).Count -eq 2 }
+ok '-Atalhos: the hotkey belongs to one shortcut only' { @($out | Where-Object { $_ -like '*CTRL+ALT+S*' }).Count -eq 1 }
+ok '-Atalhos: keeps the machine and pauses on errors' { @($out | Where-Object { $_ -like '*s10-tela.ps1" -Pausar -Maquina "meu-apelido"*' }).Count -eq 2 }
+Remove-Item Env:S10_ATALHOS_SIMULAR
 
 $env:FAKE_SSH_FAIL = '1'
 $rc = Run @()
