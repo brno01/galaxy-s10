@@ -45,7 +45,7 @@ CapabilityBoundingSet=
 RestrictAddressFamilies=AF_UNIX
 IPAddressDeny=any
 PrivateNetwork=yes
-# the guardian's adb key and the VNC secrets are not the broker's business. /etc/credstore is hidden whole (the broker
+# the guardian's adb key is not the broker's business. /etc/credstore is hidden whole (the broker
 # loads no credential, and the dir holds other services' secrets too). The old per-service directory is not listed: it is
 # root-only, and its F3 compat links lead into the hidden credstore (and the reorg's link retirement scans /etc/systemd
 # for the old path)

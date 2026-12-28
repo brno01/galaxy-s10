@@ -1,26 +1,23 @@
 #!/bin/bash
-# s10: controla o Galaxy S10 (tela quebrada) por três caminhos independentes, com queda automática.
-# Uso: s10 [status|setup-vnc] [--usb|--sem-fio|--vnc|--lan] [--rapido] [--desktop] [-- <args extras do scrcpy>]
-#   (sem args) automático: 1) USB via atheron  2) adb sem fio direto  3) VNC por túnel SSH ao Termux
+# s10: controla o Galaxy S10 (tela quebrada) por dois caminhos independentes, com queda automática.
+# Uso: s10 [status|acordar-atheron] [--usb|--sem-fio|--lan] [--rapido] [--desktop] [-- <args extras do scrcpy>]
+#   (sem args) automático: 1) USB via atheron  2) adb sem fio direto
 #   status     mostra cada caminho (✓/✗), o motivo e a latência de uma sonda rápida
-#   setup-vnc  busca UMA vez a senha do VNC no atheron (ssh admin) e grava em ~/.config/s10/vnc-password (0600)
 #   acordar-atheron  pede ao Termux do S10 (direto pela tailnet) o Wake-on-LAN do atheron e espera ele responder
 #   --usb      só o caminho 1: scrcpy pelo adb do atheron (túnel SSH para o socket unix do adb; sem TCP exposto)
 #   --sem-fio  só o caminho 2: adb connect pela tailnet (porta publicada pelo atheron; LAN/mDNS só como reserva) + scrcpy
-#   --vnc      só o caminho 3: ssh -p 8022 -L 5901:127.0.0.1:5900 até o Termux + cliente VNC
 #   --lan      usa o adb local do nomad com um aparelho sem fio JÁ conectado (sem ssh)
 #   --rapido   max-size 1024, 4M, h264 (menor latência); padrão = qualidade: 1440, 8M, 60 fps, h264
 #   --desktop  display virtual 1920x1080/160 com o modo desktop do AOSP (liga force_desktop_mode_on_external_displays
 #              e enable_freeform_support antes; na 1ª vez pode precisar reiniciar o celular). Não é o Samsung DeX
 #              de verdade (esse exige HDMI ou o app DeX do Windows)
 #   --audio    liga o áudio no caminho USB (desligado por padrão: o áudio pelo túnel SSH derruba a sessão)
-# Ambiente: S10_TUNNEL (s10tunnel@atheron: usuário restrito do túnel e do estado), S10_ATHERON (root@atheron:
-#   só manutenção/setup-vnc; se definido e S10_TUNNEL não, também é usado no túnel), S10_SERIAL, S10_PHONE (galaxy-s10),
+# Ambiente: S10_TUNNEL (s10tunnel@atheron: usuário restrito do túnel e do estado), S10_ATHERON
+#   (outro destino do túnel; S10_TUNNEL vence), S10_SERIAL, S10_PHONE (galaxy-s10),
 #   S10_TAILNET_IP (IP do celular na tailnet; sem padrão), S10_TERMUX_USER (usuário do Termux, uXX_aNNN; sem padrão),
 #   S10_DEFAULT_SERIAL (serial preferido no USB; sem padrão),
 #   S10_SSH_PORT (8022), S10_SSH_KEY (~/.ssh/nomad_ed25519, usada se existir),
-#   S10_VNC_PASSWORD_FILE (~/.config/s10/vnc-password), S10_CLIP_SECONDS (30),
-#   S10_VNC_LPORT (5901), S10_VNC_RPORT (5900), S10_CONNECT_TIMEOUT (3), S10_CODEC (h264),
+#   S10_CONNECT_TIMEOUT (3), S10_CODEC (h264),
 #   S10_ATHERON_ADDR (IP do atheron na tailnet; sem padrão) / S10_ATHERON_PORT (22) / S10_WAKE_WAIT (180 s; 0 = não espera) do acordar-atheron
 # Valores do site (IPs, serial, usuário do Termux) vêm do ambiente ou de um arquivo local NÃO versionado
 # (linhas CHAVE=valor, as mesmas S10_*): ${S10_CONFIG:-~/.config/s10/config}. Modelo: nomad/s10.conf.example;
@@ -31,15 +28,11 @@ set -u
 CONF=${S10_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/s10/config}
 cfg() { [ -f "$CONF" ] && sed -n "s/^$1=//p" "$CONF" | head -n 1; return 0; }
 
-ADMIN_HOST=${S10_ATHERON:-root@atheron}                    # só manutenção (setup-vnc)
 HOST=${S10_TUNNEL:-${S10_ATHERON:-s10tunnel@atheron}}      # túnel + estado: usuário restrito
 # inside s10tunnel's home: Tailscale SSH rejects forwarding sockets outside the user's home (link made by the installer)
 ADB_REMOTE_SOCK=${S10_ADB_REMOTE_SOCK:-/home/s10tunnel/adb.sock}
 RUNDIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 LSOCK=$RUNDIR/s10-adb.sock
-VNC_PASS_FILE=${S10_VNC_PASSWORD_FILE:-$HOME/.config/s10/vnc-password}
-CLIP_SECS=${S10_CLIP_SECONDS:-30}
-PWTMP=
 SERIAL=${S10_SERIAL:-}
 DEFAULT_SERIAL=${S10_DEFAULT_SERIAL:-$(cfg S10_DEFAULT_SERIAL)}   # S10 no USB do atheron (usado só se estiver na lista e S10_SERIAL vazio)
 SCRPORT=27183      # porta do vídeo do scrcpy, encaminhada pelo túnel (--force-adb-forward)
@@ -52,8 +45,6 @@ KEY_ARGS=()
 CODEC=${S10_CODEC:-h264}   # h265 + decodificação por software no nomad é mais lento
 AUDIO=0                    # áudio pelo túnel SSH derruba a sessão: só com --audio
 SSH_PORT=${S10_SSH_PORT:-8022}
-VNC_LPORT=${S10_VNC_LPORT:-5901}
-VNC_RPORT=${S10_VNC_RPORT:-5900}
 CT=${S10_CONNECT_TIMEOUT:-3}
 ATHERON_ADDR=${S10_ATHERON_ADDR:-$(cfg S10_ATHERON_ADDR)}   # IP do atheron na tailnet (não depende do MagicDNS)
 ATHERON_PORT=${S10_ATHERON_PORT:-22}
@@ -61,7 +52,7 @@ WAKE_WAIT=${S10_WAKE_WAIT:-180}
 STATE_REMOTE=/run/cerberus-s10/estado.json
 CACHE_DIR=${XDG_CACHE_HOME:-$HOME/.cache}/s10
 CACHE=$CACHE_DIR/estado.json
-MODE=auto          # auto | usb | semfio | vnc | lan | status | setupvnc
+MODE=auto          # auto | usb | semfio | lan | status | wake
 PROFILE=qualidade
 DESKTOP=0
 EXTRA=()
@@ -73,11 +64,9 @@ info() { echo "s10: $*" >&2; }
 while [ $# -gt 0 ]; do
     case "$1" in
     status) MODE=status ;;
-    setup-vnc) MODE=setupvnc ;;
     acordar-atheron) MODE=wake ;;
     --usb) MODE=usb ;;
     --sem-fio) MODE=semfio ;;
-    --vnc) MODE=vnc ;;
     --lan) MODE=lan ;;
     --rapido) PROFILE=rapido ;;
     --desktop) DESKTOP=1 ;;
@@ -90,12 +79,9 @@ while [ $# -gt 0 ]; do
 done
 
 TUN=
-VTUN=
 # shellcheck disable=SC2329  # called via trap
 cleanup() {
     stop_tunnel
-    if [ -n "$VTUN" ]; then kill "$VTUN" 2>/dev/null; wait "$VTUN" 2>/dev/null; fi
-    if [ -n "$PWTMP" ]; then rm -f "$PWTMP"; fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
@@ -332,91 +318,6 @@ try_semfio() {
     return 1
 }
 
-# ------------------------------------------------------------------ caminho 3: VNC pelo Termux
-R_VNC=
-VIEWER_URL=
-try_vnc() {
-    local target h i
-    R_VNC=
-    for h in "$PHONE" "$TAILNET_IP"; do
-        [ -n "$h" ] || continue   # S10_TAILNET_IP sem valor: só o nome do celular
-        target="${TERMUX_USER:+$TERMUX_USER@}$h"
-        info "túnel SSH para o Termux ($target:$SSH_PORT) ..."
-        ssh -N -p "$SSH_PORT" ${KEY_ARGS[@]+"${KEY_ARGS[@]}"} -o HostKeyAlias="$(termux_hostkey)" \
-            -o ControlMaster=no -o ControlPath=none -o ControlPersist=no \
-            -o ExitOnForwardFailure=yes -o BatchMode=yes -o ConnectTimeout="$CT" \
-            -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
-            -L "127.0.0.1:${VNC_LPORT}:127.0.0.1:${VNC_RPORT}" "$target" &
-        VTUN=$!
-        for ((i = 0; i < ((CT + 3) * 5); i++)); do
-            kill -0 "$VTUN" 2>/dev/null || break
-            tcp_ok 127.0.0.1 "$VNC_LPORT" && break
-            sleep 0.2
-        done
-        if kill -0 "$VTUN" 2>/dev/null && tcp_ok 127.0.0.1 "$VNC_LPORT"; then
-            VIEWER_URL="vnc://127.0.0.1:${VNC_LPORT}"
-            return 0
-        fi
-        kill "$VTUN" 2>/dev/null; wait "$VTUN" 2>/dev/null; VTUN=
-        R_VNC="não consegui o túnel SSH até o Termux ($PHONE/$TAILNET_IP:$SSH_PORT): celular fora da tailnet, sshd parado ou chave não autorizada."
-    done
-    return 1
-}
-
-# Senha do VNC (arquivo 0600 do setup-vnc); nunca vai para argv nem para a tela.
-read_vnc_pass() {
-    [ -r "$VNC_PASS_FILE" ] || return 1
-    local perm
-    perm=$(stat -c %a "$VNC_PASS_FILE" 2>/dev/null)
-    [ "$perm" = 600 ] || info "aviso: $VNC_PASS_FILE deveria ser 0600 (está $perm)"
-    IFS= read -r VNC_PASS < "$VNC_PASS_FILE" || [ -n "$VNC_PASS" ]
-    [ -n "$VNC_PASS" ]
-}
-
-run_vnc_viewer() {
-    local VNC_PASS=
-    read_vnc_pass || info "sem senha do VNC em $VNC_PASS_FILE: rode 's10 setup-vnc' (o servidor exige senha)"
-    if command -v vncviewer >/dev/null 2>&1 && command -v vncpasswd >/dev/null 2>&1 && [ -n "$VNC_PASS" ]; then
-        # tigervnc: arquivo de senha ofuscado (vncpasswd -f), 0600, removido ao sair
-        PWTMP=$(mktemp)
-        chmod 600 "$PWTMP"
-        printf '%s\n' "$VNC_PASS" | vncpasswd -f > "$PWTMP"
-        info "abrindo vncviewer 127.0.0.1::$VNC_LPORT"
-        vncviewer -passwd "$PWTMP" "127.0.0.1::$VNC_LPORT"
-    elif command -v krdc >/dev/null 2>&1; then
-        if [ -n "$VNC_PASS" ] && command -v wl-copy >/dev/null 2>&1; then
-            printf '%s' "$VNC_PASS" | wl-copy
-            ( sleep "$CLIP_SECS"; wl-copy --clear ) >/dev/null 2>&1 &
-            info "senha do VNC copiada por ${CLIP_SECS} s (Ctrl+V na janela)"
-        fi
-        info "abrindo krdc $VIEWER_URL"
-        krdc "$VIEWER_URL"
-    elif command -v vncviewer >/dev/null 2>&1; then
-        info "abrindo vncviewer 127.0.0.1:$VNC_LPORT"
-        vncviewer "127.0.0.1:$VNC_LPORT"
-    else
-        info "nenhum cliente VNC (krdc/vncviewer). Túnel ativo; conecte seu cliente em: $VIEWER_URL (Ctrl-C encerra)"
-        wait "$VTUN"
-    fi
-}
-
-setup_vnc() {
-    local dir tmp
-    dir=$(dirname "$VNC_PASS_FILE")
-    ( umask 077; mkdir -p "$dir" )
-    tmp=$(umask 077; mktemp "$dir/.vnc-password.XXXXXX") || die "não consegui criar o arquivo temporário em $dir"
-    # o ssh de manutenção (root no atheron) só lê o arquivo do credstore (F3: o caminho antigo vira link e depois some);
-    # a senha nunca passa por argv/echo
-    if ! timeout $((CT + 5)) ssh ${KEY_ARGS[@]+"${KEY_ARGS[@]}"} -o BatchMode=yes -o ConnectTimeout="$CT" -o ClearAllForwardings=yes \
-        "$ADMIN_HOST" "cat /etc/credstore/atheron-s10.vnc-password" > "$tmp" 2>/dev/null || [ ! -s "$tmp" ]; then
-        rm -f "$tmp"
-        die "não consegui ler a senha em $ADMIN_HOST (/etc/credstore/atheron-s10.vnc-password). Rode o instalador no atheron (se a senha ainda estava só no caminho antigo, passe-a antes para o credstore com o reorg F3) e confira o SSH de manutenção."
-    fi
-    chmod 600 "$tmp"
-    mv -f "$tmp" "$VNC_PASS_FILE"
-    info "senha do VNC gravada em $VNC_PASS_FILE (0600)."
-}
-
 # ------------------------------------------------------------------ acordar-atheron
 # O S10 fica na mesma LAN do atheron e tem tailnet própria: alcançável mesmo com o atheron desligado.
 wake_atheron() {
@@ -450,7 +351,7 @@ wake_atheron() {
 
 # ------------------------------------------------------------------ status
 status_cmd() {
-    local t0 t1 ok=0 st ip port est line vnc_ok c h
+    local t0 t1 ok=0 st ip port est line c h
     # caminho 1: o estado.json do atheron diz se o S10 está em 'device' no USB
     t0=$(now_ms)
     if fetch_atheron_state; then
@@ -490,19 +391,13 @@ status_cmd() {
         [ "$st" = "✓" ] || line="nenhum de $TAILNET_IP${ip:+, $ip} respondeu na porta $port (depuração sem fio desligada ou fora da rede)"
         echo "$st 2) adb sem fio: $line"
     fi
-    # caminho 3: sshd do Termux pela tailnet (+ estado do VNC segundo o atheron)
+    # sem tela: sshd do Termux pela tailnet (manutenção e acordar-atheron)
     t0=$(now_ms)
     if tcp_ok "$TAILNET_IP" "$SSH_PORT"; then
-        t1=$(now_ms); ok=1
-        vnc_ok=$(json_get "$ATHERON_STATE" caminhos.vnc.ok)
-        case "$vnc_ok" in
-        true) line="servidor VNC ativo no celular (segundo o atheron)" ;;
-        false) line="mas o droidVNC-NG está parado (o guardião deve reiniciá-lo)" ;;
-        *) line="estado do VNC desconhecido (atheron inacessível)" ;;
-        esac
-        echo "✓ 3) VNC via Termux: ssh $TAILNET_IP:$SSH_PORT responde ($((t1 - t0)) ms); $line"
+        t1=$(now_ms)
+        echo "✓ -) SSH do Termux (sem tela): $TAILNET_IP:$SSH_PORT responde ($((t1 - t0)) ms)"
     else
-        echo "✗ 3) VNC via Termux: $TAILNET_IP:$SSH_PORT não responde em ${CT}s (celular fora da tailnet ou sshd parado)"
+        echo "✗ -) SSH do Termux (sem tela): $TAILNET_IP:$SSH_PORT não responde em ${CT}s (celular fora da tailnet ou sshd parado)"
     fi
     [ "$ok" -eq 1 ]
 }
@@ -535,17 +430,9 @@ go_semfio() {
     return 0
 }
 
-go_vnc() {
-    try_vnc || return 1
-    run_vnc_viewer
-    FINAL_RC=$?
-    return 0
-}
-
 FINAL_RC=0
 case "$MODE" in
 status) status_cmd; exit $? ;;
-setupvnc) setup_vnc; exit 0 ;;
 wake) wake_atheron; exit $? ;;
 lan)
     out=$(adb devices 2>/dev/null)
@@ -556,17 +443,13 @@ lan)
     run_scrcpy_flow; exit $? ;;
 usb) go_usb || die "$R_USB"; exit "$FINAL_RC" ;;
 semfio) go_semfio || die "caminho sem fio indisponível: $R_AW"; exit "$FINAL_RC" ;;
-vnc) go_vnc || die "$R_VNC"; exit "$FINAL_RC" ;;
 auto)
-    info "caminho 1/3: USB via atheron ($HOST) ..."
+    info "caminho 1/2: USB via atheron ($HOST) ..."
     go_usb && exit "$FINAL_RC"
     info "caminho 1 falhou: $R_USB"
-    info "caminho 2/3: adb sem fio direto ..."
+    info "caminho 2/2: adb sem fio direto ..."
     go_semfio && exit "$FINAL_RC"
     info "caminho 2 falhou: $R_AW"
-    info "caminho 3/3: VNC pelo Termux ..."
-    go_vnc && exit "$FINAL_RC"
-    info "caminho 3 falhou: $R_VNC"
-    die "os três caminhos falharam (rode 's10 status' para o diagnóstico). Se o celular reiniciou, espere uns 2 minutos (Termux:Boot e Tailscale)."
+    die "os dois caminhos falharam (rode 's10 status' para o diagnóstico). Se o celular reiniciou, espere uns 2 minutos (Termux:Boot e Tailscale)."
     ;;
 esac

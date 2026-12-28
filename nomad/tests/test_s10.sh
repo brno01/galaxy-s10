@@ -1,5 +1,5 @@
 #!/bin/bash
-# Plain-bash tests for nomad/s10: fake ssh/adb/scrcpy/krdc on PATH, check command lines, fallback order and timeouts.
+# Plain-bash tests for nomad/s10: fake ssh/adb/scrcpy on PATH, check command lines, fallback order and timeouts.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 S10=$HERE/../s10
@@ -20,16 +20,6 @@ case "$*" in
 *"cat /run/cerberus-s10/estado.json"*)
     [ -n "${FAKE_ATHERON_DOWN:-}" ] && exit 255
     printf '%s\n' "${FAKE_STATE:-}"; exit 0 ;;
-*"cat /etc/credstore/atheron-s10.vnc-password"*)
-    [ -n "${FAKE_ADMIN_DOWN:-}" ] && exit 255
-    printf '%s\n' "${FAKE_VNC_PASS:-Zx9Qp2Lm}"; exit 0 ;;
-*":127.0.0.1:5900"*)
-    [ -n "${FAKE_PHONE_DOWN:-}" ] && exit 255
-    all="$*"; rest=${all#* -L 127.0.0.1:}; port=${rest%%:*}
-    exec python3 -I -c '
-import socket, sys, time
-s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(5); time.sleep(30)' "$port" ;;
 *" -L /"*)
     [ -n "${FAKE_ATHERON_DOWN:-}" ] && exit 255
     all="$*"; rest=${all#* -L }; sock=${rest%%:*}
@@ -64,21 +54,16 @@ if [ -n "${FAKE_REJECT_H265:-}" ]; then case "$*" in *h265*) exit 1 ;; esac; fi
 if [ -n "${FAKE_SCRCPY_FAIL_USB:-}" ] && [ -n "${ADB_SERVER_SOCKET:-}" ]; then exit 1; fi
 exit 0
 F
-cat > "$TMP/bin/krdc" <<'F'
-#!/bin/bash
-echo "krdc $*" >> "$LOG"
-exit 0
-F
 cat > "$TMP/bin/avahi-browse" <<'F'
 #!/bin/bash
 echo "avahi-browse $*" >> "$LOG"
 printf '%b' "${FAKE_AVAHI:-}"
 F
 chmod +x "$TMP"/bin/*
-# PATH enxuto-primeiro: os falsos vêm antes de qualquer krdc/adb real
+# PATH enxuto-primeiro: os falsos vêm antes de qualquer adb real
 export PATH="$TMP/bin:$PATH"
 export S10_WAIT_TRIES=3 S10_CONNECT_TIMEOUT=1
-export S10_ATHERON=root@atheron-test S10_VNC_LPORT=15901 XDG_RUNTIME_DIR="$TMP/run"
+export S10_ATHERON=root@atheron-test XDG_RUNTIME_DIR="$TMP/run"
 mkdir -m 700 "$TMP/run"
 SOCK="$TMP/run/s10-adb.sock"
 SOCKRE="localfilesystem:$SOCK"
@@ -86,7 +71,7 @@ export S10_TERMUX_USER=u0_a999 S10_DEFAULT_SERIAL=EXAMPLESERIAL
 export S10_PHONE=celular-test S10_TAILNET_IP=100.64.0.9
 
 DEV='List of devices attached\nR58M12ABCDE\tdevice\n\n'
-STATE_NOPORT='{"estado":"device","caminhos":{"adb_sem_fio":{"ip":null,"porta":null,"ok":false},"vnc":{"ok":true}}}'
+STATE_NOPORT='{"estado":"device","caminhos":{"adb_sem_fio":{"ip":null,"porta":null,"ok":false}}}'
 
 # listener TCP local para as sondas de status (porta efêmera)
 python3 -I -c '
@@ -194,7 +179,6 @@ reset_env
 FAKE_USB_DEVICES=$DEV run
 check "auto: path 1 first, scrcpy via tunnel" 'scrcpy\['"$SOCKRE"'\]'
 refute "auto: path 2 not tried when USB works" 'adb\[\] connect'
-refute "auto: path 3 not tried when USB works" 'ssh .*-L 15901'
 expect_rc "auto/usb: exit 0" eq 0
 
 # USB sem device -> sem fio via estado do atheron (LAN responde)
@@ -206,7 +190,6 @@ check "auto: state fetched over ssh" 'ssh .*atheron-test cat /run/cerberus-s10/e
 check "state fetch: forwardings cleared" 'ClearAllForwardings=yes.*cat /run/cerberus-s10/estado.json'
 check "auto: adb connect LAN ip:port" 'adb\[\] connect 192\.0\.2\.20:37215'
 check "auto: scrcpy -s wireless, local adb" 'scrcpy\[\] -s 192\.0\.2\.20:37215'
-refute "auto: vnc not tried" 'ssh .*-L 15901'
 before "auto: path 1 before path 2" 'adb\['"$SOCKRE"'\] devices' 'adb\[\] connect'
 n=$((n + 1)); if grep -q '"porta":37215' "$XDG_CACHE_HOME/s10/estado.json" 2>/dev/null; then echo "ok   cache written"; else echo "FAIL cache written"; fail=$((fail + 1)); fi
 
@@ -244,114 +227,38 @@ FAKE_ATHERON_DOWN=1 FAKE_CONNECT_OK="100.64.0.9:45678" run
 check "auto: cached port on tailnet ip" 'adb\[\] connect 100\.64\.0\.9:45678'
 check "auto: scrcpy from cache" 'scrcpy\[\] -s 100\.64\.0\.9:45678'
 
-# tudo de adb falha -> VNC (krdc)
+# sem porta sem fio conhecida: o caminho 2 falha e não há um terceiro
 reset_env
 FAKE_USB_DEVICES='List of devices attached\n\n' FAKE_STATE=$STATE_NOPORT run
 check "auto: path 2 failed message" 'caminho 2 falhou' "$TMP/err"
-check "auto: vnc tunnel to phone name, configured Termux user" 'ssh -N -p 8022 .*-L 127\.0\.0\.1:15901:127\.0\.0\.1:5900 u0_a999@celular-test'
-check "auto: krdc on forwarded port" 'krdc vnc://127\.0\.0\.1:15901'
-refute "auto: no scrcpy when only vnc works" '^scrcpy'
-before "auto: path 2 before path 3" 'ssh .*cat /run/cerberus-s10' 'ssh -N -p 8022'
-expect_rc "auto/vnc: exit 0" eq 0
+refute "auto: the phone's sshd is not a screen path" 'ssh -N -p'
+expect_rc "auto: both paths fail -> exit 1" eq 1
 
-# nome do celular não resolve -> IP da tailnet; usuário do Termux
-reset_env
-FAKE_ATHERON_DOWN=1 S10_TERMUX_USER=u0_a345 run --vnc
-check "vnc: user@host" 'ssh -N -p 8022 .* u0_a345@celular-test'
-check "vnc: host key checked by the phone name (IP fallback without MagicDNS)" 'ssh -N -p 8022 .*HostKeyAlias=\[celular-test\]:8022'
-S10_TERMUX_USER=u0_a345 FAKE_PHONE_DOWN=1 run --vnc
-expect_rc "vnc: phone down fails" eq 1
-check "vnc: tried name then tailnet ip" 'u0_a345@100\.64\.0\.9'
-check "vnc: PT error" 'Termux' "$TMP/err"
-
-# ---------------------------------------------------------------- senha do VNC
-mkdir "$TMP/tiger" "$TMP/wl"
-cat > "$TMP/tiger/vncpasswd" <<'F'
-#!/bin/bash
-read -r pw; printf 'OBF%s' "${#pw}"
-F
-cat > "$TMP/tiger/vncviewer" <<'F'
-#!/bin/bash
-echo "vncviewer $*" >> "$LOG"
-f=$2; echo "passwd-mode $(stat -c %a "$f") content $(cat "$f")" >> "$LOG"; echo "$f" > "$TMPDIR_FAKE/pwfile"
-F
-cat > "$TMP/wl/wl-copy" <<'F'
-#!/bin/bash
-echo "wl-copy $*" >> "$LOG"
-[ $# -eq 0 ] && cat > "$TMPDIR_FAKE/clip"
-exit 0
-F
-chmod +x "$TMP"/tiger/* "$TMP"/wl/*
-export S10_VNC_PASSWORD_FILE="$TMP/cfg/s10/vnc-password" S10_CLIP_SECONDS=1
-
-reset_env
-run setup-vnc
-expect_rc "setup-vnc ok" eq 0
-n=$((n + 1)); if [ "$(stat -c %a "$S10_VNC_PASSWORD_FILE")" = 600 ] && [ "$(cat "$S10_VNC_PASSWORD_FILE")" = Zx9Qp2Lm ]; then echo "ok   setup-vnc: 0600 file with the password"; else echo "FAIL setup-vnc file"; fail=$((fail + 1)); fi
-check "setup-vnc: ssh to admin host" 'ssh .*root@atheron-test cat /etc/credstore/atheron-s10.vnc-password'
-refute "setup-vnc: password not echoed" 'Zx9Qp2Lm' "$TMP/out"
-refute "setup-vnc: password not in stderr" 'Zx9Qp2Lm' "$TMP/err"
-refute "setup-vnc: password not in argv" 'Zx9Qp2Lm'
-FAKE_ADMIN_DOWN=1 FAKE_VNC_PASS=x run setup-vnc
-expect_rc "setup-vnc fails when admin ssh fails" ne 0
-check "setup-vnc failure names the credstore file, not the old path" 'atheron-s10\.vnc-password' "$TMP/err"
-refute "setup-vnc failure never mentions the old directory" 'etc/cerberus-s10' "$TMP/err"
-refute "setup-vnc never reads the old directory" 'cat /etc/cerberus-s10/'
-n=$((n + 1)); if [ "$(cat "$S10_VNC_PASSWORD_FILE")" = Zx9Qp2Lm ]; then echo "ok   failed setup keeps the old file"; else echo "FAIL old file clobbered"; fail=$((fail + 1)); fi
-
-# krdc + wl-copy: senha na área de transferência por 30 s (aqui 1 s), depois limpa
-FAKE_ATHERON_DOWN=1 PATH="$TMP/wl:$PATH" run --vnc
-check "krdc path" 'krdc vnc://127\.0\.0\.1:15901'
-check "clipboard filled" '^wl-copy $' 
-n=$((n + 1)); if [ "$(cat "$TMP/clip")" = Zx9Qp2Lm ]; then echo "ok   clipboard got the password via stdin"; else echo "FAIL clipboard content"; fail=$((fail + 1)); fi
-check "clipboard message" 'senha do VNC copiada por 1 s \(Ctrl\+V na janela\)' "$TMP/err"
-sleep 2
-check "clipboard cleared after the delay" 'wl-copy --clear'
-refute "password never in a command line" 'Zx9Qp2Lm'
-
-# tigervnc preferido, com arquivo de senha 0600 removido ao sair
-FAKE_ATHERON_DOWN=1 PATH="$TMP/tiger:$TMP/wl:$PATH" run --vnc
-check "tigervnc preferred over krdc" '^vncviewer -passwd .* 127\.0\.0\.1::15901'
-refute "tigervnc: krdc not used" '^krdc'
-check "tigervnc: obfuscated 0600 passwd file" 'passwd-mode 600 content OBF8'
-n=$((n + 1)); if [ ! -e "$(cat "$TMP/pwfile")" ]; then echo "ok   passwd temp file removed on exit"; else echo "FAIL temp passwd file left"; fail=$((fail + 1)); fi
-refute "tigervnc: password not in argv" 'Zx9Qp2Lm'
-
-# sem arquivo de senha: aviso e segue
-rm -f "$S10_VNC_PASSWORD_FILE"
-FAKE_ATHERON_DOWN=1 run --vnc
-check "no password file: hint to run setup-vnc" "s10 setup-vnc" "$TMP/err"
-refute "no password: no clipboard" 'wl-copy'
+# o VNC saiu em 2026-12-28 (a tela é scrcpy)
+for old in --vnc setup-vnc; do
+    run "$old"
+    expect_rc "$old is gone: rejected" ne 0
+    refute "$old is gone: nothing started" '^(ssh|adb|scrcpy)'
+done
 
 # chave SSH do nomad usada se existir
 reset_env
 mkdir -p "$HOME/.ssh"; : > "$HOME/.ssh/nomad_ed25519"
-FAKE_ATHERON_DOWN=1 run --vnc
-check "vnc: identity key used" 'ssh -N -p 8022 -i .*nomad_ed25519 -o IdentitiesOnly=yes'
+S10_WAKE_WAIT=0 run acordar-atheron
+check "wake: identity key used" 'ssh -i .*nomad_ed25519 -o IdentitiesOnly=yes .*-p 8022'
 FAKE_USB_DEVICES=$DEV run --usb
 check "usb tunnel uses the nomad key" 'ssh -CN -i .*nomad_ed25519 -o IdentitiesOnly=yes'
-run setup-vnc
-check "setup-vnc uses the nomad key" 'ssh -i .*nomad_ed25519 -o IdentitiesOnly=yes .*cat /etc/credstore/atheron-s10.vnc-password'
 FAKE_USB_DEVICES=$DEV S10_SSH_KEY="$HOME/.ssh/outra" run --usb
 refute "S10_SSH_KEY override: missing file means no -i" 'nomad_ed25519'
 FAKE_ATHERON_DOWN=1 run status
 check "state fetch uses the nomad key" 'ssh -i .*nomad_ed25519 .*cat /run/cerberus-s10/estado.json'
 rm -f "$HOME/.ssh/nomad_ed25519"
 
-# sem krdc nem vncviewer: imprime a URL (esconde o krdc do PATH)
-reset_env
-mkdir "$TMP/nokrdc"
-for b in ssh adb scrcpy avahi-browse; do ln -s "$TMP/bin/$b" "$TMP/nokrdc/$b"; done
-for b in bash env python3 sleep date timeout grep sed awk sort cat mkdir mv rm head cut paste kill pkill dirname printf tr; do p=$(command -v "$b") && ln -sf "$p" "$TMP/nokrdc/$b"; done
-: > "$LOG"; PATH="$TMP/nokrdc" S10_ATHERON=x timeout 6 "$S10" --vnc > "$TMP/out" 2> "$TMP/err" &
-VP=$!; sleep 3; kill "$VP" 2>/dev/null; wait "$VP" 2>/dev/null
-check "vnc: no viewer prints URL" 'vnc://127\.0\.0\.1:15901' "$TMP/err"
-
 # tudo falha
 reset_env
 FAKE_ATHERON_DOWN=1 FAKE_PHONE_DOWN=1 run
 expect_rc "all paths fail: exit 1" eq 1
-check "all fail: PT summary" 'os três caminhos falharam' "$TMP/err"
+check "all fail: PT summary" 'os dois caminhos falharam' "$TMP/err"
 check "all fail: points to status" "s10 status" "$TMP/err"
 
 # scrcpy quebra logo no USB -> cai para o sem fio
@@ -365,29 +272,25 @@ check "auto: reason reported" 'scrcpy falhou logo' "$TMP/err"
 reset_env
 FAKE_USB_DEVICES='List of devices attached\n\n' run --usb
 refute "--usb never tries path 2" 'adb\[\] connect'
-refute "--usb never tries path 3" 'ssh -N -p'
 FAKE_USB_DEVICES=$DEV FAKE_STATE=$STATE_NOPORT run --sem-fio
 refute "--sem-fio never opens the usb tunnel" 's10-adb.sock'
-refute "--sem-fio never tries vnc" 'ssh -N -p'
 expect_rc "--sem-fio fails without candidates" eq 1
 check "--sem-fio PT error mentions pairing" 'pareamento' "$TMP/err"
-FAKE_ATHERON_DOWN=1 run --vnc
-check "--vnc only vnc" 'krdc'
-refute "--vnc no adb" '^adb'
-
 # ---------------------------------------------------------------- status
 reset_env
-ST='{"estado":"device","caminhos":{"adb_sem_fio":{"ip_lan":"127.0.0.1","porta":'$LPORT_OK',"ok":true},"vnc":{"ok":true}}}'
+ST='{"estado":"device","caminhos":{"adb_sem_fio":{"ip_lan":"127.0.0.1","porta":'$LPORT_OK',"ok":true}}}'
 FAKE_STATE=$ST S10_SSH_PORT=$LPORT_OK S10_TAILNET_IP=127.0.0.1 run status
 expect_rc "status: ok exits 0" eq 0
 check "status: usb ok with latency" '✓ 1\) USB via atheron.* ms' "$TMP/out"
 check "status: wireless ok with latency" '✓ 2\) adb sem fio: 127\.0\.0\.1:[0-9]+ aceita conexão \([0-9]+ ms\)' "$TMP/out"
-check "status: vnc ok" '✓ 3\) VNC via Termux.*VNC ativo' "$TMP/out"
+check "status: Termux sshd ok" '✓ -\) SSH do Termux \(sem tela\).* responde' "$TMP/out"
 FAKE_ATHERON_DOWN=1 S10_SSH_PORT=1 S10_TAILNET_IP=127.0.0.1 run status
 expect_rc "status: all down exits 1" eq 1
 check "status: usb down reason" '✗ 1\) USB via atheron: root@atheron-test inacessível' "$TMP/out"
 check "status: wireless unknown port" '✗ 2\) adb sem fio: porta desconhecida' "$TMP/out"
-check "status: ssh down reason" '✗ 3\) VNC via Termux.*não responde' "$TMP/out"
+check "status: ssh down reason" '✗ -\) SSH do Termux.*não responde' "$TMP/out"
+FAKE_ATHERON_DOWN=1 S10_SSH_PORT=$LPORT_OK S10_TAILNET_IP=127.0.0.1 run status
+expect_rc "status: only the sshd up is not a screen: exits 1" eq 1
 FAKE_STATE='{"estado":"unauthorized"}' S10_SSH_PORT=1 run status
 check "status: S10 not device" "✗ 1\) .*'unauthorized'" "$TMP/out"
 
@@ -422,9 +325,9 @@ printf 'S10_TERMUX_USER=u0_a111\nS10_TAILNET_IP=100.64.0.77\nS10_DEFAULT_SERIAL=
 DEVF='List of devices attached\nR58M12ABCDE\tdevice\nFILESERIAL01\tdevice\n\n'
 (unset S10_TERMUX_USER S10_TAILNET_IP S10_DEFAULT_SERIAL; S10_CONFIG="$TMP/s10.conf" FAKE_USB_DEVICES=$DEVF run --usb)
 check "config file: default serial" 'scrcpy.* -s FILESERIAL01'
-(unset S10_TERMUX_USER S10_TAILNET_IP S10_DEFAULT_SERIAL; S10_CONFIG="$TMP/s10.conf" FAKE_ATHERON_DOWN=1 FAKE_PHONE_DOWN=1 run --vnc)
+(unset S10_TERMUX_USER S10_TAILNET_IP S10_DEFAULT_SERIAL; S10_CONFIG="$TMP/s10.conf" S10_WAKE_WAIT=0 FAKE_PHONE_DOWN=1 run acordar-atheron)
 check "config file: Termux user and tailnet IP" 'u0_a111@100\.64\.0\.77'
-(S10_CONFIG="$TMP/s10.conf" FAKE_ATHERON_DOWN=1 FAKE_PHONE_DOWN=1 run --vnc)
+(S10_CONFIG="$TMP/s10.conf" S10_WAKE_WAIT=0 FAKE_PHONE_DOWN=1 run acordar-atheron)
 check "environment wins over the config file" 'u0_a999@100\.64\.0\.9'
 (unset S10_TERMUX_USER S10_TAILNET_IP S10_DEFAULT_SERIAL; S10_CONFIG="$TMP/none" FAKE_USB_DEVICES=$DEVF run --usb)
 refute "no config: no preferred serial" 'FILESERIAL01'

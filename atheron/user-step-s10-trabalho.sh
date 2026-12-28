@@ -127,11 +127,10 @@ install -m 0755 "$HERE/s10-adb" "$BIN/s10-adb"
 install -m 0755 "$HERE/s10-run" "$BIN/s10-run"
 install -m 0755 "$HERE/s10-trabalho" "$BIN/s10-trabalho"
 install -m 0644 "$HERE/s10-trabalho-adb.service" "$UNITF"
-# phone ports never forwarded: adb tcpip, and the guardian's VNC and Termux sshd (read from its config)
+# phone ports never forwarded: adb tcpip, VNC (not used any more, still refused) and Termux sshd (read from the guardian's config)
 guard_conf=$R/etc/default/cerberus-s10
-vnc=$( (sed -n 's/^S10_VNC_PORT=//p' "$guard_conf" 2>/dev/null || true) | tr -dc '0-9')
 ssh_port=$( (sed -n 's/^S10_SSH_PORT=//p' "$guard_conf" 2>/dev/null || true) | tr -dc '0-9')
-deny_tcp="5555 ${vnc:-5900} ${ssh_port:-8022}"
+deny_tcp="5555 5900 ${ssh_port:-8022}"
 keep_pkgs=$(grep -s '^S10_TRABALHO_PACOTES=' "$DEFAULTS" || true)   # the owner's package list survives reinstalls
 {
     echo "# galaxy-s10 atheron/user-step-s10-trabalho.sh (reescrito a cada instalação)"

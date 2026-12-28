@@ -9,7 +9,7 @@
 #   2. instala $PREFIX/bin/s10-dev-shell (o comando forçado da chave);
 #   3. autoriza a chave no ~/.ssh/authorized_keys com `restrict,port-forwarding,pty,command="..."`: a sessão
 #      dessa chave cai no Debian (root falso do proot), só com encaminhamento de porta e terminal.
-# A chave de sempre (nomad_ed25519) continua no Termux puro: o `s10` (VNC, acordar-atheron) não muda.
+# A chave de sempre (nomad_ed25519) continua no Termux puro: o `s10` (acordar-atheron) não muda.
 # Não abre porta nova: o VS Code entra pela 8022 e encaminha para o servidor dele em 127.0.0.1.
 set -eu
 
