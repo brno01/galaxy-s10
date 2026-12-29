@@ -56,6 +56,7 @@ bash atheron/tests/test_s10_trabalho_install.sh
 bash anvil/adb/tests/test_install.sh
 bash anvil/adb/tests/test_pack.sh
 bash anvil/adb/tests/test_setup.sh
+bash anvil/watch/tests/test_watch.sh
 python3 -B anvil/adb/tests/test_gate.py
 python3 -B anvil/adb/tests/test_proxy.py
 ```

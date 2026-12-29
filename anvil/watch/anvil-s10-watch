@@ -1,0 +1,15 @@
+#!/bin/sh
+# Tells the Galaxy S10 whether the anvil is well. It is the forced command of the account anvil-s10-watch, so whatever
+# the phone sends is ignored. Read only: it never kills, restarts or changes anything.
+# Contract with 30-vigia-atheron.sh on the phone:
+#   exit 0  {"ok":true,"idade_s":0,"estado":"ok"}
+#   exit 2  {"ok":false,"idade_s":0,"estado":"<reason>"}   counts as a failure; the phone alerts after 3 in a row
+# Exit 1 means "a rescue ran" to the phone and is not used: there is no rescue here.
+[ "${ANVIL_TEST_MODE:-}" = 1 ] || { PATH=/usr/bin:/bin; export PATH; }
+
+# every service of the anvil lives in an Incus instance; the timeout covers a systemd that no longer answers
+if ! timeout 10 systemctl is-active --quiet incus.service; then
+  echo '{"ok":false,"idade_s":0,"estado":"incus_parado"}'
+  exit 2
+fi
+echo '{"ok":true,"idade_s":0,"estado":"ok"}'

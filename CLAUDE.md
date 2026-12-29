@@ -17,7 +17,7 @@ Python 3 só stdlib (atheron = Debian, python3.13), bash, sh do Termux. Sem gere
 | Testes do instalador | `bash atheron/tests/test_installer.sh` |
 | Testes do wrapper `s10` | `bash nomad/tests/test_s10.sh` |
 | Testes do Wake-on-LAN | `bash atheron/tests/test_wol.sh` |
-| Lint | `shellcheck atheron/user-step-s10.sh atheron/user-step-s10-dev.sh atheron/tests/test_s10_dev.sh atheron/wol-atheron.sh atheron/tests/test_wol.sh nomad/s10 nomad/tests/test_s10.sh termux/tests/test_termux.sh atheron/tests/test_installer.sh windows/s10-dev.sh windows/s10-apps.sh windows/tests/test_s10_apps.sh atheron/dev/adb atheron/dev/install-dev.sh atheron/dev/s10-acordar atheron/tests/test_dev_adb.sh atheron/tests/test_dev_install.sh atheron/tests/test_dev_acordar.sh atheron/s10-trabalho atheron/user-step-s10-trabalho.sh atheron/tests/test_s10_trabalho_install.sh anvil/adb/install.sh anvil/adb/pack.sh anvil/adb/container/setup.sh anvil/adb/tests/*.sh && shellcheck -s sh atheron/s10-trabalho-profile.sh termux/bootstrap.sh termux/boot/*.sh termux/acordar-atheron termux/dev-setup.sh termux/s10-dev-shell atheron/dev/s10-adb.env.sh atheron/s10-adb atheron/s10-run` |
+| Lint | `shellcheck atheron/user-step-s10.sh atheron/user-step-s10-dev.sh atheron/tests/test_s10_dev.sh atheron/wol-atheron.sh atheron/tests/test_wol.sh nomad/s10 nomad/tests/test_s10.sh termux/tests/test_termux.sh atheron/tests/test_installer.sh windows/s10-dev.sh windows/s10-apps.sh windows/tests/test_s10_apps.sh atheron/dev/adb atheron/dev/install-dev.sh atheron/dev/s10-acordar atheron/tests/test_dev_adb.sh atheron/tests/test_dev_install.sh atheron/tests/test_dev_acordar.sh atheron/s10-trabalho atheron/user-step-s10-trabalho.sh atheron/tests/test_s10_trabalho_install.sh anvil/adb/install.sh anvil/adb/pack.sh anvil/adb/container/setup.sh anvil/adb/tests/*.sh anvil/watch/install.sh anvil/watch/tests/test_watch.sh && shellcheck -s sh atheron/s10-trabalho-profile.sh termux/bootstrap.sh termux/boot/*.sh termux/acordar-atheron termux/dev-setup.sh termux/s10-dev-shell atheron/dev/s10-adb.env.sh atheron/s10-adb atheron/s10-run anvil/watch/anvil-s10-watch` |
 | Wake-on-LAN no atheron (root) | `/usr/local/sbin/cerberus-wol` (cópia de `atheron/wol-atheron.sh`; `--check`, `--undo`) |
 | Instalar no atheron (USUÁRIO) | `bash atheron/user-step-s10.sh` (`--check`, `--undo`) |
 | Bootstrap do Termux (USUÁRIO) | ver README.md, seção Termux |
@@ -28,6 +28,7 @@ Python 3 só stdlib (atheron = Debian, python3.13), bash, sh do Termux. Sem gere
 | Conta de trabalho no S10 (USUÁRIO, root) | `bash atheron/user-step-s10-trabalho.sh` (`--check`, `--undo`, `--sempre`, `--sempre-undo`) ou `windows/s10-apps.sh --trabalho`; janela: `s10-trabalho liga`, `desliga`, `status`, `log` |
 | Testar apps no S10 (USUÁRIO, Windows) | `windows/s10-apps.sh` (root no atheron + Windows), ver README.md, seção "Testar apps no S10" |
 | Testes do adb no anvil | `bash anvil/adb/tests/test_install.sh; bash anvil/adb/tests/test_pack.sh; bash anvil/adb/tests/test_setup.sh; python3 -B anvil/adb/tests/test_gate.py; python3 -B anvil/adb/tests/test_proxy.py` |
+| Testes do vigia no anvil | `bash anvil/watch/tests/test_watch.sh` |
 | Instalar o wrapper (nomad) | `install -m755 nomad/s10 ~/.local/bin/s10; install -D -m600 nomad/s10.local.conf ~/.config/s10/config; install -m644 nomad/s10.desktop ~/.local/share/applications/` |
 
 ## Valores do site
@@ -45,7 +46,7 @@ IPs, MAC, SSID/BSSID, serial e usuário do Termux NÃO ficam no git: cada parte 
 - Resumo público: `public_summary()` publica `/run/cerberus-s10-publico/resumo.json` (0644) por LISTA PERMITIDA (sem IP/porta/serial); nunca copie/filtre o `estado.json` (privado, 0640) para ele. O formato é contrato do painel do Kindle (`versao: 1`; ele aceita caminho ausente, e o `vnc` saiu em 28/12/2026).
 - Guardião: `cerberus-s10` repara o celular (read-then-write) e publica `caminhos` em estado.json; não guarda mais segredos do VNC (só a chave adb). Drills em `docs/testes-de-falha.md`.
 
-- S10 no anvil (situação atual desde 12/2026; os itens do atheron acima descrevem o caminho antigo): `anvil/adb/install.sh` instala o `anvil-s10.service` (só o adb, socket unix) e os gates dos contêineres. A tela é scrcpy pelo `windows/s10-tela.ps1` (túnel SSH até o `127.0.0.1:5037` do contêiner pessoal). Não há mais VNC em lugar nenhum (retirado em 28/12/2026): não traga de volta droidVNC-NG nem noVNC. Ver `anvil/adb/README.md`.
+- S10 no anvil (situação atual desde 12/2026; os itens do atheron acima descrevem o caminho antigo): `anvil/adb/install.sh` instala o `anvil-s10.service` (só o adb, socket unix) e os gates dos contêineres. A tela é scrcpy pelo `windows/s10-tela.ps1` (túnel SSH até o `127.0.0.1:5037` do contêiner pessoal). Não há mais VNC em lugar nenhum (retirado em 28/12/2026): não traga de volta droidVNC-NG nem noVNC. Ver `anvil/adb/README.md`. O S10 vigia o anvil por SSH pela conta restrita `anvil-s10-watch` (`anvil/watch/`).
 
 ## Convenções
 - Branch padrão: `master`. Trabalhe em branches de feature.
