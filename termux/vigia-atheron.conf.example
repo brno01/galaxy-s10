@@ -1,0 +1,8 @@
+# Settings of termux/boot/30-vigia-atheron.sh (sh variables). On the phone: ~/.config/cerberus/vigia-atheron.conf, 0600.
+# Paths to the anvil, tried in this order: host or host:port (22 when absent). Tailnet first, then the LAN.
+VIGIA_HOSTS="100.64.0.1:2222 192.0.2.10 192.0.2.11"
+# Alerts through ntfy. The topic works as a password: never commit the real one.
+#VIGIA_NTFY_URL='https://ntfy.sh/<topic>'
+#VIGIA_INTERVAL=60
+#VIGIA_FAIL_THRESHOLD=3
+#VIGIA_RENOTIFY=1800
