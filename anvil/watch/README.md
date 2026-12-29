@@ -24,10 +24,20 @@ bash install.sh --undo
 
 O `sshd` só é recarregado, e só depois de `sshd -t` aprovar a configuração.
 
-No Termux, aponte o vigia para a conta em `~/.config/cerberus/vigia-atheron.conf` e reinicie-o:
+## Instalar (Termux, no S10)
+
+O script é o [`termux/boot/30-vigia-atheron.sh`](../../termux/boot/30-vigia-atheron.sh); o `bootstrap.sh` não o instala.
+Ele precisa de três coisas que não ficam no git:
+
+- `~/.ssh/vigia_atheron`: a chave dele, criada no próprio Termux (`ssh-keygen -t ed25519 -N '' -C s10-vigia -f ~/.ssh/vigia_atheron`);
+- `~/.ssh/known_hosts_atheron`: a chave de cada endereço do `anvil`, conferida com a do servidor;
+- `~/.config/cerberus/vigia-atheron.conf` (0600): endereços e ntfy; modelo em `termux/vigia-atheron.conf.example`.
 
 ```
-VIGIA_USER=anvil-s10-watch
+cp 30-vigia-atheron.sh ~/.termux/boot/ && chmod 700 ~/.termux/boot/30-vigia-atheron.sh
+kill "$(cat ~/.local/state/cerberus/vigia-atheron.pid)"      # se já estava rodando
+(sh ~/.termux/boot/30-vigia-atheron.sh > /dev/null 2>&1 &)
+tail ~/.local/state/cerberus/vigia-atheron.log               # espera "ok host=..."
 ```
 
 ## Alertas
@@ -39,5 +49,6 @@ ntfy é segredo: não vai para o git.
 ## Testes
 
 ```
-bash anvil/watch/tests/test_watch.sh
+bash anvil/watch/tests/test_watch.sh   # a resposta e o instalador do anvil
+bash termux/tests/test_vigia.sh        # o script do S10
 ```
